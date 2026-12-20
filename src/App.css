@@ -115,7 +115,7 @@
 
 .download-button {
   min-height: 50px;
-  margin-top: 30px;
+  margin-top: 0;
   padding: 0 21px;
   display: inline-flex;
   align-items: center;
@@ -154,6 +154,36 @@
   stroke-linecap: round;
   stroke-linejoin: round;
   stroke-width: 1.5;
+}
+
+.download-actions {
+  margin-top: 30px;
+  display: grid;
+  justify-items: start;
+  gap: 9px;
+}
+
+.variant-download-button {
+  min-height: 36px;
+  padding: 0 12px;
+  border: 1px solid #e1e1e6;
+  border-radius: 7px;
+  background: #fff;
+  color: #55555c;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.variant-download-button:hover:not(:disabled) {
+  border-color: #c9c9cf;
+  background: #f8f8f9;
+}
+
+.variant-download-button:disabled {
+  cursor: wait;
+  opacity: 0.65;
 }
 
 .spinner {

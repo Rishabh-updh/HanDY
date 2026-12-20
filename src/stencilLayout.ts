@@ -29,7 +29,29 @@ const grid = {
 type StencilCell = {
   character: string
   label: string
-  variant?: 2
+  variant?: number
+}
+
+type StencilZoneGeometry = {
+  pageNumber: number
+  row: number
+  column: number
+  cellRectPt: ReturnType<typeof rectangleInPdfPoints>
+  writingZoneRectPt: ReturnType<typeof rectangleInPdfPoints>
+  baselineYPt: number
+}
+
+export type StencilWritingZone = StencilZoneGeometry & {
+  character: string
+  label: string
+  variant?: number
+}
+
+type VariantStencilWritingZone = StencilZoneGeometry & {
+  character?: string
+  label?: string
+  variant?: number
+  drawBorder: boolean
 }
 
 const cells: StencilCell[] = [
@@ -65,7 +87,7 @@ function rectangleInPdfPoints(xMm: number, yTopMm: number, widthMm: number, heig
   }
 }
 
-const writingZones = Array.from({ length: expectedCellCount }, (_, index) => {
+const writingZones: StencilWritingZone[] = Array.from({ length: expectedCellCount }, (_, index) => {
   const pageIndex = Math.floor(index / cellsPerPage)
   const indexOnPage = index % cellsPerPage
   const row = Math.floor(indexOnPage / grid.columns)
@@ -125,6 +147,35 @@ const markerLocations = [
   },
 ]
 
+const variantCharacters = [
+  'e', 't', 'a', 'o', 'i', 'n', 's', 'r', 'h', 'l',
+  'd', 'c', 'u', 'm', 'g', 'y', 'p', 'b', 'w', 'f',
+]
+const variantCells: StencilCell[] = variantCharacters.flatMap((character) =>
+  [3, 4, 5].map((variant) => ({
+    character,
+    label: `${character} (${variant})`,
+    variant,
+  })),
+)
+
+if (variantCells.length !== 60) {
+  throw new Error(`Expected 60 variant cells, received ${variantCells.length}.`)
+}
+
+const variantWritingZones: VariantStencilWritingZone[] = writingZones.map(
+  (zone, index) => {
+    const cell = variantCells[index]
+    return {
+      ...zone,
+      character: cell?.character,
+      label: cell?.label,
+      variant: cell?.variant,
+      drawBorder: Boolean(cell),
+    }
+  },
+)
+
 export const STENCIL_LAYOUT = {
   coordinateSystem: {
     pageAndPreview: { unit: 'mm', origin: 'top-left' },
@@ -142,6 +193,10 @@ export const STENCIL_LAYOUT = {
     writingZones,
   },
   cells,
+  variantSheets: {
+    cells: variantCells,
+    writingZones: variantWritingZones,
+  },
   markers: {
     sizeMm: markerSizeMm,
     sizePt: markerSizePt,
@@ -176,3 +231,37 @@ export const STENCIL_LAYOUT = {
     colorHex: '#68686f',
   },
 } as const
+
+export const SCAN_PAGE_INDICES = [0, 1, 2, 3] as const
+export type ScanPageIndex = (typeof SCAN_PAGE_INDICES)[number]
+
+export function getScanSlotLabel(pageIndex: ScanPageIndex) {
+  return pageIndex < 2
+    ? `Sheet ${pageIndex + 1}`
+    : `Variant sheet ${pageIndex - 1}`
+}
+
+export function getScanWritingZones(pageIndex: ScanPageIndex): StencilWritingZone[] {
+  if (pageIndex < 2) {
+    return STENCIL_LAYOUT.grid.writingZones.filter(
+      (zone) => zone.pageNumber === pageIndex + 1,
+    )
+  }
+
+  const pageNumber = pageIndex - 1
+  return STENCIL_LAYOUT.variantSheets.writingZones
+    .filter(
+      (zone): zone is VariantStencilWritingZone & {
+        character: string
+        label: string
+      } =>
+        zone.pageNumber === pageNumber &&
+        Boolean(zone.character) &&
+        Boolean(zone.label),
+    )
+    .map((zone) => ({
+      ...zone,
+      character: zone.character,
+      label: zone.label,
+    }))
+}

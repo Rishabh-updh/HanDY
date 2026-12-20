@@ -1,0 +1,180 @@
+.glyph-library-page {
+  flex: 1;
+  padding: 54px 0 64px;
+}
+
+.glyph-library-heading {
+  margin-bottom: 30px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 24px;
+}
+
+.glyph-library-heading h1 {
+  margin: 20px 0 13px;
+  font-size: clamp(38px, 4.7vw, 56px);
+  font-weight: 600;
+  letter-spacing: -3px;
+  line-height: 1.03;
+}
+
+.glyph-library-intro {
+  max-width: 430px;
+  color: #77777e;
+  font-size: 14px;
+  line-height: 1.65;
+}
+
+.glyph-library-count {
+  padding: 9px 12px;
+  border: 1px solid #e8e8ec;
+  border-radius: 20px;
+  background: #fbfbfc;
+  color: #727279;
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.glyph-library-error {
+  margin: 0 0 18px;
+  padding: 10px 12px;
+  border: 1px solid #f1d4d1;
+  border-radius: 7px;
+  background: #fff8f7;
+  color: #a53d34;
+  font-size: 11px;
+}
+
+.glyph-library-empty {
+  min-height: 180px;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 8px;
+  border: 1px dashed #dedee4;
+  border-radius: 10px;
+  background: #fbfbfc;
+  color: #85858b;
+  font-size: 11px;
+  text-align: center;
+}
+
+.glyph-library-empty strong {
+  color: #4a4a50;
+  font-size: 13px;
+}
+
+.glyph-character-groups {
+  display: grid;
+  gap: 16px;
+}
+
+.glyph-character-group {
+  padding: 17px;
+  border: 1px solid #e8e8ec;
+  border-radius: 10px;
+  background: #fbfbfc;
+}
+
+.glyph-character-group h2 {
+  width: 35px;
+  height: 35px;
+  margin: 0 0 13px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  background: #f0f0f3;
+  color: #323237;
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.library-variant-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 10px;
+}
+
+.library-variant-card {
+  min-width: 0;
+  padding: 10px;
+  display: grid;
+  grid-template-columns: 55px minmax(0, 1fr);
+  align-items: center;
+  gap: 7px 10px;
+  border: 1px solid #e8e8ec;
+  border-radius: 8px;
+  background: white;
+}
+
+.library-variant-image {
+  width: 55px;
+  height: 55px;
+  grid-row: span 2;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: 6px;
+  background: #f8f8fa;
+}
+
+.library-variant-image img {
+  max-width: 44px;
+  max-height: 44px;
+  object-fit: contain;
+}
+
+.library-variant-info {
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.library-variant-info strong,
+.library-variant-info span {
+  overflow: hidden;
+  color: #4d4d53;
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.library-variant-info span {
+  color: #929299;
+  font-size: 9px;
+}
+
+.library-variant-card button {
+  min-height: 25px;
+  grid-column: 2;
+  border: 1px solid #e8e8ec;
+  border-radius: 5px;
+  background: #fff;
+  color: #8a4c46;
+  font: inherit;
+  font-size: 9px;
+  cursor: pointer;
+}
+
+.library-variant-card button:disabled {
+  cursor: wait;
+  opacity: 0.6;
+}
+
+.library-variant-card button:focus-visible {
+  outline: 3px solid #9db8a666;
+  outline-offset: 2px;
+}
+
+@media (max-width: 680px) {
+  .glyph-library-page {
+    padding: 42px 0 48px;
+  }
+
+  .glyph-library-heading {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 14px;
+  }
+}

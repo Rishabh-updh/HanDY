@@ -18,7 +18,11 @@ import {
   WARPED_PAGE_HEIGHT,
   WARPED_PAGE_WIDTH,
 } from './lib/stencilCoordinates'
-import { STENCIL_LAYOUT } from './stencilLayout'
+import {
+  getScanSlotLabel,
+  getScanWritingZones,
+  SCAN_PAGE_INDICES,
+} from './stencilLayout'
 import './ScannerPage.css'
 
 const sampleImageUrls = import.meta.glob<string>(
@@ -37,16 +41,14 @@ type SheetState = {
   error?: string
 }
 
-type ExtractionTarget = {
-  prepared: PreparedPage
-  source?: Blob
-  fileName?: string
-}
-
-type SheetsState = [SheetState, SheetState]
+type SheetsState = SheetState[]
 
 function emptySheet(): SheetState {
   return { status: 'empty', glyphs: [] }
+}
+
+function emptySheets(): SheetsState {
+  return SCAN_PAGE_INDICES.map(() => emptySheet())
 }
 
 function errorMessage(error: unknown) {
@@ -97,7 +99,7 @@ function SheetUpload({
   return (
     <label className={`sheet-upload ${sheet.status === 'ready' ? 'is-ready' : ''}`}>
       <span className="sheet-upload-copy">
-        <span className="sheet-upload-title">Sheet {pageIndex + 1}</span>
+        <span className="sheet-upload-title">{getScanSlotLabel(pageIndex)}</span>
         <span className="sheet-upload-subtitle">
           {sheet.status === 'processing'
             ? 'Finding page markers…'
@@ -109,7 +111,7 @@ function SheetUpload({
       <input
         type="file"
         accept="image/*"
-        aria-label={`Upload Sheet ${pageIndex + 1} photo`}
+        aria-label={`Upload ${getScanSlotLabel(pageIndex)} photo`}
         onChange={(event) => {
           const file = event.currentTarget.files?.[0]
           if (file) onSelect(pageIndex, file)
@@ -159,9 +161,7 @@ function GlyphCard({ glyph }: { glyph?: ExtractedGlyph }) {
 }
 
 function ScanOverlay({ prepared }: { prepared: PreparedPage }) {
-  const pageZones = STENCIL_LAYOUT.grid.writingZones.filter(
-    (zone) => zone.pageNumber === prepared.pageIndex + 1,
-  )
+  const pageZones = getScanWritingZones(prepared.pageIndex)
 
   return (
     <svg
@@ -216,7 +216,7 @@ function ScanOverlay({ prepared }: { prepared: PreparedPage }) {
 }
 
 function ScannerPage() {
-  const [sheets, setSheets] = useState<SheetsState>([emptySheet(), emptySheet()])
+  const [sheets, setSheets] = useState<SheetsState>(emptySheets)
   const [activePage, setActivePage] = useState<PageIndex>(0)
   const [threshold, setThreshold] = useState(0.6)
   const [isExtracting, setIsExtracting] = useState(false)
@@ -227,9 +227,9 @@ function ScannerPage() {
 
   function updateSheet(pageIndex: PageIndex, updater: (sheet: SheetState) => SheetState) {
     setSheets((current) =>
-      pageIndex === 0
-        ? [updater(current[0]), current[1]]
-        : [current[0], updater(current[1])],
+      current.map((sheet, index) =>
+        index === pageIndex ? updater(sheet) : sheet,
+      ),
     )
   }
 
@@ -238,7 +238,7 @@ function ScannerPage() {
     const restore = async () => {
       try {
         const stored = await Promise.all(
-          ([0, 1] as const).map(async (pageIndex) => {
+          SCAN_PAGE_INDICES.map(async (pageIndex) => {
             const page = await loadStoredPage(pageIndex)
             if (!page) return undefined
             const glyphs = await loadStoredGlyphs(pageIndex)
@@ -251,31 +251,24 @@ function ScannerPage() {
         )
         if (!active) return
         const latestPage = stored
-          .filter((entry) => Boolean(entry))
           .map((entry) => entry?.page)
           .filter((page): page is StoredPage => Boolean(page))
           .sort((a, b) => b.updatedAt - a.updatedAt)[0]
         if (latestPage) setThreshold(latestPage.threshold)
-        setSheets([
-          stored[0]
-            ? {
-                status: 'ready',
-                source: stored[0].page.source,
-                fileName: stored[0].page.fileName,
-                prepared: storedPageToPreparedPage(stored[0].page),
-                glyphs: stored[0].glyphs,
-              }
-            : emptySheet(),
-          stored[1]
-            ? {
-                status: 'ready',
-                source: stored[1].page.source,
-                fileName: stored[1].page.fileName,
-                prepared: storedPageToPreparedPage(stored[1].page),
-                glyphs: stored[1].glyphs,
-              }
-            : emptySheet(),
-        ])
+        setSheets(
+          SCAN_PAGE_INDICES.map((pageIndex) => {
+            const entry = stored[pageIndex]
+            return entry
+              ? {
+                  status: 'ready',
+                  source: entry.page.source,
+                  fileName: entry.page.fileName,
+                  prepared: storedPageToPreparedPage(entry.page),
+                  glyphs: entry.glyphs,
+                }
+              : emptySheet()
+          }),
+        )
       } catch (error) {
         if (active) setRestoreError(errorMessage(error))
       }
@@ -287,37 +280,17 @@ function ScannerPage() {
     }
   }, [])
 
-  const preparedSheet1 = sheets[0].prepared
-  const preparedSheet2 = sheets[1].prepared
-  const sourceSheet1 = preparedSheet1 ? sheets[0].source : undefined
-  const sourceSheet2 = preparedSheet2 ? sheets[1].source : undefined
-  const fileNameSheet1 = preparedSheet1 ? sheets[0].fileName : undefined
-  const fileNameSheet2 = preparedSheet2 ? sheets[1].fileName : undefined
   const extractionTargets = useMemo(() => {
-    const targets: ExtractionTarget[] = []
-    if (preparedSheet1) {
-      targets.push({
-        prepared: preparedSheet1,
-        source: sourceSheet1,
-        fileName: fileNameSheet1,
-      })
-    }
-    if (preparedSheet2) {
-      targets.push({
-        prepared: preparedSheet2,
-        source: sourceSheet2,
-        fileName: fileNameSheet2,
-      })
-    }
-    return targets
-  }, [
-    preparedSheet1,
-    preparedSheet2,
-    sourceSheet1,
-    sourceSheet2,
-    fileNameSheet1,
-    fileNameSheet2,
-  ])
+    return sheets.flatMap((sheet) =>
+      sheet.prepared
+        ? [{
+            prepared: sheet.prepared,
+            source: sheet.source,
+            fileName: sheet.fileName,
+          }]
+        : [],
+    )
+  }, [sheets])
 
   useEffect(() => {
     const targets = extractionTargets
@@ -344,10 +317,13 @@ function ScannerPage() {
               const glyphs = await extractGlyphs(prepared, prepared.pageIndex, threshold)
               if (!active || currentRun !== runId.current) return
               if (sheet.source) {
+                const fallbackFileName = getScanSlotLabel(prepared.pageIndex)
+                  .toLowerCase()
+                  .replaceAll(' ', '-')
                 await saveProcessedPage(
                   prepared,
                   sheet.source,
-                  sheet.fileName ?? `sheet-${prepared.pageIndex + 1}`,
+                  sheet.fileName ?? fallbackFileName,
                   threshold,
                   glyphs,
                 )
@@ -386,14 +362,12 @@ function ScannerPage() {
     }
   }, [threshold, extractionTargets])
 
-  const activeSheet = sheets[activePage]
+  const activeSheet = sheets[activePage] ?? emptySheet()
   const glyphsByCell = useMemo(
     () => new Map(activeSheet.glyphs.map((glyph) => [`${glyph.row}:${glyph.column}`, glyph])),
     [activeSheet.glyphs],
   )
-  const currentZones = STENCIL_LAYOUT.grid.writingZones.filter(
-    (zone) => zone.pageNumber === activePage + 1,
-  )
+  const currentZones = getScanWritingZones(activePage)
   const sampleEntries = Object.entries(sampleImageUrls).sort(([a], [b]) =>
     a.localeCompare(b),
   )
@@ -489,8 +463,14 @@ function ScannerPage() {
 
       <div className="scanner-controls">
         <div className="sheet-slots">
-          <SheetUpload pageIndex={0} sheet={sheets[0]} onSelect={processFile} />
-          <SheetUpload pageIndex={1} sheet={sheets[1]} onSelect={processFile} />
+          {SCAN_PAGE_INDICES.map((pageIndex) => (
+            <SheetUpload
+              key={pageIndex}
+              pageIndex={pageIndex}
+              sheet={sheets[pageIndex] ?? emptySheet()}
+              onSelect={processFile}
+            />
+          ))}
         </div>
         <label className="threshold-control">
           <span className="threshold-title">
@@ -503,7 +483,7 @@ function ScannerPage() {
             step="0.01"
             value={threshold}
             onChange={(event) => setThreshold(Number(event.currentTarget.value))}
-            disabled={!preparedSheet1 && !preparedSheet2}
+            disabled={extractionTargets.length === 0}
           />
           <span className="threshold-caption">Only glyph extraction reruns as you adjust.</span>
         </label>
@@ -521,7 +501,7 @@ function ScannerPage() {
               <h2>Debug preview</h2>
             </div>
             <div className="page-tabs" role="tablist" aria-label="Scanned sheet">
-              {([0, 1] as const).map((pageIndex) => (
+              {SCAN_PAGE_INDICES.map((pageIndex) => (
                 <button
                   type="button"
                   role="tab"
@@ -530,7 +510,7 @@ function ScannerPage() {
                   key={pageIndex}
                   onClick={() => setActivePage(pageIndex)}
                 >
-                  Sheet {pageIndex + 1}
+                  {getScanSlotLabel(pageIndex)}
                 </button>
               ))}
             </div>
@@ -540,7 +520,7 @@ function ScannerPage() {
               <div className="warped-page">
                 <BlobImage
                   blob={activeSheet.prepared.previewBlob}
-                  alt={`Aligned grayscale Sheet ${activePage + 1}`}
+                  alt={`Aligned grayscale ${getScanSlotLabel(activePage)}`}
                 />
                 <ScanOverlay prepared={activeSheet.prepared} />
               </div>

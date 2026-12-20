@@ -1,4 +1,5 @@
 import type { ExtractedGlyph, PageIndex, PreparedPage } from './scanStencil'
+import { getScanSlotLabel } from '../stencilLayout'
 
 const DATABASE_NAME = 'handy-glyph-library'
 const DATABASE_VERSION = 1
@@ -111,7 +112,7 @@ export async function loadStoredPage(pageIndex: PageIndex) {
   return new Promise<StoredPage | undefined>((resolve, reject) => {
     request.onsuccess = () => resolve(request.result as StoredPage | undefined)
     request.onerror = () =>
-      reject(request.error ?? new Error(`Could not load Sheet ${pageIndex + 1}.`))
+      reject(request.error ?? new Error(`Could not load ${getScanSlotLabel(pageIndex)}.`))
   })
 }
 
@@ -125,6 +126,25 @@ export async function loadStoredGlyphs(pageIndex: PageIndex) {
   return new Promise<ExtractedGlyph[]>((resolve, reject) => {
     request.onsuccess = () => resolve(request.result as ExtractedGlyph[])
     request.onerror = () =>
-      reject(request.error ?? new Error(`Could not load Sheet ${pageIndex + 1} glyphs.`))
+      reject(request.error ?? new Error(`Could not load ${getScanSlotLabel(pageIndex)} glyphs.`))
   })
+}
+
+export async function loadAllStoredGlyphs() {
+  const database = await openDatabase()
+  const transaction = database.transaction(GLYPH_STORE, 'readonly')
+  const request = transaction.objectStore(GLYPH_STORE).getAll()
+  return new Promise<ExtractedGlyph[]>((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result as ExtractedGlyph[])
+    request.onerror = () =>
+      reject(request.error ?? new Error('Could not load the glyph library.'))
+  })
+}
+
+export async function deleteStoredGlyph(id: string) {
+  const database = await openDatabase()
+  const transaction = database.transaction(GLYPH_STORE, 'readwrite')
+  const done = transactionComplete(transaction)
+  transaction.objectStore(GLYPH_STORE).delete(id)
+  await done
 }

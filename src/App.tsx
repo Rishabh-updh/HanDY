@@ -1,30 +1,41 @@
 import { useState } from 'react'
 import ScannerPage from './ScannerPage'
+import GlyphLibraryPage from './GlyphLibraryPage'
 import { STENCIL_LAYOUT } from './stencilLayout'
+import WriterPage from './WriterPage'
 import './App.css'
 
+type DownloadAction = 'stencil' | 'variants'
+
 function App() {
-  const [activeView, setActiveView] = useState<'stencil' | 'scanner'>('stencil')
-  const [isDownloading, setIsDownloading] = useState(false)
+  const [activeView, setActiveView] = useState<
+    'stencil' | 'scanner' | 'writer' | 'library'
+  >('stencil')
+  const [downloadAction, setDownloadAction] = useState<DownloadAction | null>(null)
   const [error, setError] = useState('')
   const { page, grid, cells, markers, instruction } = STENCIL_LAYOUT
   const cellsPerPage = grid.columns * grid.rows
   const pointToPageWidthRatio = 25.4 / 72 / page.widthMm * 100
 
-  async function handleDownload() {
-    setIsDownloading(true)
+  async function handleDownload(action: DownloadAction) {
+    setDownloadAction(action)
     setError('')
 
     try {
-      const { createStencilPdf } = await import('./lib/createStencilPdf')
-      const pdfBytes = await createStencilPdf()
+      const pdfBytes =
+        action === 'stencil'
+          ? await (await import('./lib/createStencilPdf')).createStencilPdf()
+          : await (await import('./lib/createVariantStencilPdf')).createVariantStencilPdf()
       const pdfBlob = new Blob([new Uint8Array(pdfBytes).buffer], {
         type: 'application/pdf',
       })
       const downloadUrl = URL.createObjectURL(pdfBlob)
       const downloadLink = document.createElement('a')
       downloadLink.href = downloadUrl
-      downloadLink.download = 'handy-stencil-a4.pdf'
+      downloadLink.download =
+        action === 'stencil'
+          ? 'handy-stencil-a4.pdf'
+          : 'handy-variant-sheets-a4.pdf'
       document.body.append(downloadLink)
       downloadLink.click()
       downloadLink.remove()
@@ -33,7 +44,7 @@ function App() {
       console.error('Unable to generate the stencil PDF.', downloadError)
       setError('The stencil could not be created. Please try again.')
     } finally {
-      setIsDownloading(false)
+      setDownloadAction(null)
     }
   }
 
@@ -62,7 +73,21 @@ function App() {
             aria-pressed={activeView === 'scanner'}
             onClick={() => setActiveView('scanner')}
           >
-            02 · Scan to glyph
+            02 · Scan
+          </button>
+          <button
+            type="button"
+            aria-pressed={activeView === 'writer'}
+            onClick={() => setActiveView('writer')}
+          >
+            03 · Write
+          </button>
+          <button
+            type="button"
+            aria-pressed={activeView === 'library'}
+            onClick={() => setActiveView('library')}
+          >
+            04 · Library
           </button>
         </nav>
       </header>
@@ -77,26 +102,38 @@ function App() {
             Start with a simple stencil. Print it, fill in each character,
             and you’re one step closer to making your handwriting your own.
           </p>
-          <button
-            className="download-button"
-            type="button"
-            onClick={handleDownload}
-            disabled={isDownloading}
-          >
-            {isDownloading ? (
-              <>
-                <span className="spinner" aria-hidden="true" />
-                Preparing your stencil
-              </>
-            ) : (
-              <>
-                Download stencil
-                <svg aria-hidden="true" viewBox="0 0 20 20" fill="none">
-                  <path d="M10 2.75v9.5m0 0 3.75-3.75M10 12.25 6.25 8.5M3.5 13.25v2.5c0 .55.45 1 1 1h11c.55 0 1-.45 1-1v-2.5" />
-                </svg>
-              </>
-            )}
-          </button>
+          <div className="download-actions">
+            <button
+              className="download-button"
+              type="button"
+              onClick={() => void handleDownload('stencil')}
+              disabled={downloadAction !== null}
+            >
+              {downloadAction === 'stencil' ? (
+                <>
+                  <span className="spinner" aria-hidden="true" />
+                  Preparing your stencil
+                </>
+              ) : (
+                <>
+                  Download stencil
+                  <svg aria-hidden="true" viewBox="0 0 20 20" fill="none">
+                    <path d="M10 2.75v9.5m0 0 3.75-3.75M10 12.25 6.25 8.5M3.5 13.25v2.5c0 .55.45 1 1 1h11c.55 0 1-.45 1-1v-2.5" />
+                  </svg>
+                </>
+              )}
+            </button>
+            <button
+              className="variant-download-button"
+              type="button"
+              onClick={() => void handleDownload('variants')}
+              disabled={downloadAction !== null}
+            >
+              {downloadAction === 'variants'
+                ? 'Preparing variant sheets…'
+                : 'Download variant sheets'}
+            </button>
+          </div>
           {error && <p className="error-message" role="alert">{error}</p>}
           <div className="download-note">
             <span className="note-icon" aria-hidden="true">A4</span>
@@ -215,12 +252,28 @@ function App() {
         <span className="footer-index">H · 001</span>
       </footer>
         </>
-      ) : (
+      ) : activeView === 'scanner' ? (
         <>
           <ScannerPage />
           <footer className="bottom-note">
             <span>Made for the way you write.</span>
             <span className="footer-index">H · 002</span>
+          </footer>
+        </>
+      ) : activeView === 'writer' ? (
+        <>
+          <WriterPage />
+          <footer className="bottom-note">
+            <span>Made for the way you write.</span>
+            <span className="footer-index">H · 003</span>
+          </footer>
+        </>
+      ) : (
+        <>
+          <GlyphLibraryPage />
+          <footer className="bottom-note">
+            <span>Made for the way you write.</span>
+            <span className="footer-index">H · 004</span>
           </footer>
         </>
       )}

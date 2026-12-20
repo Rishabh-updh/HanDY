@@ -1,4 +1,10 @@
-import { STENCIL_LAYOUT } from '../stencilLayout'
+import {
+  getScanSlotLabel,
+  getScanWritingZones,
+  STENCIL_LAYOUT,
+  type ScanPageIndex,
+  type StencilWritingZone,
+} from '../stencilLayout'
 import {
   PIXELS_PER_MM,
   pdfRectToPixels,
@@ -7,7 +13,7 @@ import {
 } from './stencilCoordinates'
 import { loadOpenCv, type OpenCv } from './openCvRuntime'
 
-export type PageIndex = 0 | 1
+export type PageIndex = ScanPageIndex
 
 export type PixelPoint = {
   x: number
@@ -28,7 +34,7 @@ export type ExtractedGlyph = {
   column: number
   char: string
   label: string
-  variant?: 2
+  variant?: number
   blob: Blob
   wMm: number
   hMm: number
@@ -382,7 +388,7 @@ async function extractOneGlyph(
   grayPage: InstanceType<OpenCv['Mat']>,
   inkMask: InstanceType<OpenCv['Mat']>,
   pageIndex: PageIndex,
-  zone: (typeof STENCIL_LAYOUT.grid.writingZones)[number],
+  zone: StencilWritingZone,
 ): Promise<ExtractedGlyph> {
   const rect = pdfRectToPixels(zone.writingZoneRectPt)
   const roi = new cv.Rect(rect.x, rect.y, rect.width, rect.height)
@@ -509,7 +515,9 @@ export async function extractGlyphs(
   threshold = 0.6,
 ): Promise<ExtractedGlyph[]> {
   if (img.pageIndex !== pageIndex) {
-    throw new Error(`Sheet index mismatch: got prepared sheet ${img.pageIndex + 1}, expected ${pageIndex + 1}.`)
+    throw new Error(
+      `Sheet index mismatch: got ${getScanSlotLabel(img.pageIndex)}, expected ${getScanSlotLabel(pageIndex)}.`,
+    )
   }
 
   const cv = await loadOpenCv()
@@ -532,8 +540,7 @@ export async function extractGlyphs(
     )
 
     const glyphs: ExtractedGlyph[] = []
-    for (const zone of STENCIL_LAYOUT.grid.writingZones) {
-      if (zone.pageNumber !== pageIndex + 1) continue
+    for (const zone of getScanWritingZones(pageIndex)) {
       glyphs.push(await extractOneGlyph(cv, grayPage, inkMask, pageIndex, zone))
     }
     return glyphs
