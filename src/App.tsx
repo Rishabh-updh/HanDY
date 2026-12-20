@@ -1,0 +1,231 @@
+import { useState } from 'react'
+import ScannerPage from './ScannerPage'
+import { STENCIL_LAYOUT } from './stencilLayout'
+import './App.css'
+
+function App() {
+  const [activeView, setActiveView] = useState<'stencil' | 'scanner'>('stencil')
+  const [isDownloading, setIsDownloading] = useState(false)
+  const [error, setError] = useState('')
+  const { page, grid, cells, markers, instruction } = STENCIL_LAYOUT
+  const cellsPerPage = grid.columns * grid.rows
+  const pointToPageWidthRatio = 25.4 / 72 / page.widthMm * 100
+
+  async function handleDownload() {
+    setIsDownloading(true)
+    setError('')
+
+    try {
+      const { createStencilPdf } = await import('./lib/createStencilPdf')
+      const pdfBytes = await createStencilPdf()
+      const pdfBlob = new Blob([new Uint8Array(pdfBytes).buffer], {
+        type: 'application/pdf',
+      })
+      const downloadUrl = URL.createObjectURL(pdfBlob)
+      const downloadLink = document.createElement('a')
+      downloadLink.href = downloadUrl
+      downloadLink.download = 'handy-stencil-a4.pdf'
+      document.body.append(downloadLink)
+      downloadLink.click()
+      downloadLink.remove()
+      window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000)
+    } catch (downloadError) {
+      console.error('Unable to generate the stencil PDF.', downloadError)
+      setError('The stencil could not be created. Please try again.')
+    } finally {
+      setIsDownloading(false)
+    }
+  }
+
+  return (
+    <main className="app-shell">
+      <header className="topbar">
+        <a className="wordmark" href="/" aria-label="HanDY home">
+          <span className="wordmark-icon" aria-hidden="true">
+            <span />
+            <span />
+            <span />
+            <span />
+          </span>
+          <span>HanDY</span>
+        </a>
+        <nav className="phase-switch" aria-label="Application phase">
+          <button
+            type="button"
+            aria-pressed={activeView === 'stencil'}
+            onClick={() => setActiveView('stencil')}
+          >
+            01 · Stencil
+          </button>
+          <button
+            type="button"
+            aria-pressed={activeView === 'scanner'}
+            onClick={() => setActiveView('scanner')}
+          >
+            02 · Scan to glyph
+          </button>
+        </nav>
+      </header>
+
+      {activeView === 'stencil' ? (
+        <>
+      <section className="hero">
+        <div className="hero-copy">
+          <div className="eyebrow"><span className="eyebrow-dot" /> YOUR HANDWRITING, IN THE MAKING</div>
+          <h1>A little more<br />you in every word.</h1>
+          <p className="intro">
+            Start with a simple stencil. Print it, fill in each character,
+            and you’re one step closer to making your handwriting your own.
+          </p>
+          <button
+            className="download-button"
+            type="button"
+            onClick={handleDownload}
+            disabled={isDownloading}
+          >
+            {isDownloading ? (
+              <>
+                <span className="spinner" aria-hidden="true" />
+                Preparing your stencil
+              </>
+            ) : (
+              <>
+                Download stencil
+                <svg aria-hidden="true" viewBox="0 0 20 20" fill="none">
+                  <path d="M10 2.75v9.5m0 0 3.75-3.75M10 12.25 6.25 8.5M3.5 13.25v2.5c0 .55.45 1 1 1h11c.55 0 1-.45 1-1v-2.5" />
+                </svg>
+              </>
+            )}
+          </button>
+          {error && <p className="error-message" role="alert">{error}</p>}
+          <div className="download-note">
+            <span className="note-icon" aria-hidden="true">A4</span>
+            <span>
+              {page.count} printable pages{' '}
+              <span className="note-separator">·</span>
+              {' '}{cells.length} labeled cells
+            </span>
+          </div>
+        </div>
+
+        <div className="preview-wrap" aria-label="Preview of the printable handwriting stencil">
+          <div className="preview-caption">
+            <span>THE STARTING POINT</span>
+            <span>01 — {String(page.count).padStart(2, '0')}</span>
+          </div>
+          <div
+            className="paper"
+            style={{ aspectRatio: `${page.widthMm} / ${page.heightMm}` }}
+          >
+            {markers.positions.map((marker) => (
+              <span
+                className="marker"
+                key={`${marker.xMm}-${marker.yMm}`}
+                style={{
+                  top: `${marker.yMm / page.heightMm * 100}%`,
+                  left: `${marker.xMm / page.widthMm * 100}%`,
+                  width: `${markers.sizeMm / page.widthMm * 100}%`,
+                  height: `${markers.sizeMm / page.heightMm * 100}%`,
+                  backgroundColor: markers.fillColorHex,
+                }}
+              >
+                {marker.orientationDot && (
+                  <span
+                    className="orientation-dot"
+                    style={{
+                      width: `${markers.orientationDot.sizeMm / markers.sizeMm * 100}%`,
+                      height: `${markers.orientationDot.sizeMm / markers.sizeMm * 100}%`,
+                      backgroundColor: markers.orientationDot.colorHex,
+                    }}
+                  />
+                )}
+              </span>
+            ))}
+            <div
+              className="paper-instruction"
+              style={{
+                top: `${instruction.yMm / page.heightMm * 100}%`,
+                left: `${instruction.xMm / page.widthMm * 100}%`,
+                color: instruction.colorHex,
+                fontSize: `${instruction.sizePt * pointToPageWidthRatio}cqw`,
+              }}
+            >
+              {instruction.text}
+            </div>
+            <div
+              className="paper-grid"
+              aria-hidden="true"
+              style={{
+                top: `${grid.yMm / page.heightMm * 100}%`,
+                left: `${grid.xMm / page.widthMm * 100}%`,
+                width: `${grid.columns * grid.cellSizeMm / page.widthMm * 100}%`,
+                height: `${grid.rows * grid.cellSizeMm / page.heightMm * 100}%`,
+                gridTemplateColumns: `repeat(${grid.columns}, minmax(0, 1fr))`,
+                gridTemplateRows: `repeat(${grid.rows}, minmax(0, 1fr))`,
+              }}
+            >
+              {cells.slice(0, cellsPerPage).map((cell, index) => (
+                <div
+                  className="preview-cell"
+                  key={`${cell.character}-${index}`}
+                  style={{
+                    borderColor: grid.borderColorHex,
+                    borderWidth: `${grid.borderThicknessPt * pointToPageWidthRatio}cqw`,
+                  }}
+                >
+                  <span
+                    className="preview-label"
+                    style={{
+                      height: `${grid.labelStripRatio * 100}%`,
+                      color: grid.labelColorHex,
+                      fontSize: `${grid.labelSizePt * pointToPageWidthRatio}cqw`,
+                    }}
+                  >
+                    {cell.label}
+                  </span>
+                  <i
+                    className="label-divider"
+                    style={{
+                      top: `${grid.labelStripRatio * 100}%`,
+                      borderTopColor: grid.dividerColorHex,
+                      borderTopWidth: `${grid.dividerThicknessPt * pointToPageWidthRatio}cqw`,
+                    }}
+                  />
+                  <i
+                    className="baseline-line"
+                    style={{
+                      bottom: `${grid.baselineFromBottomRatio * 100}%`,
+                      borderTopColor: grid.baselineColorHex,
+                      borderTopWidth: `${grid.baselineThicknessPt * pointToPageWidthRatio}cqw`,
+                    }}
+                  />
+                </div>
+              ))}
+            </div>
+          </div>
+          <div className="preview-footer">
+            <span><span className="footer-swatch" /> Writing zones with baseline guides</span>
+            <span>PRINT AT 100%</span>
+          </div>
+        </div>
+      </section>
+
+      <footer className="bottom-note">
+        <span>Made for the way you write.</span>
+        <span className="footer-index">H · 001</span>
+      </footer>
+        </>
+      ) : (
+        <>
+          <ScannerPage />
+          <footer className="bottom-note">
+            <span>Made for the way you write.</span>
+            <span className="footer-index">H · 002</span>
+          </footer>
+        </>
+      )}
+    </main>
+  )
+}
+
+export default App

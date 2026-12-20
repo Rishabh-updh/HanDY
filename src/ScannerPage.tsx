@@ -1,0 +1,591 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  loadStoredGlyphs,
+  loadStoredPage,
+  saveGlyphs,
+  saveProcessedPage,
+  type StoredPage,
+} from './lib/glyphDatabase'
+import {
+  extractGlyphs,
+  preparePage,
+  type ExtractedGlyph,
+  type PageIndex,
+  type PreparedPage,
+} from './lib/scanStencil'
+import {
+  pdfRectToPixels,
+  WARPED_PAGE_HEIGHT,
+  WARPED_PAGE_WIDTH,
+} from './lib/stencilCoordinates'
+import { STENCIL_LAYOUT } from './stencilLayout'
+import './ScannerPage.css'
+
+const sampleImageUrls = import.meta.glob<string>(
+  '/fixtures/*.{jpg,jpeg,png,webp}',
+  { eager: true, query: '?url', import: 'default' },
+)
+
+type SheetStatus = 'empty' | 'processing' | 'extracting' | 'ready' | 'error'
+
+type SheetState = {
+  status: SheetStatus
+  source?: Blob
+  fileName?: string
+  prepared?: PreparedPage
+  glyphs: ExtractedGlyph[]
+  error?: string
+}
+
+type ExtractionTarget = {
+  prepared: PreparedPage
+  source?: Blob
+  fileName?: string
+}
+
+type SheetsState = [SheetState, SheetState]
+
+function emptySheet(): SheetState {
+  return { status: 'empty', glyphs: [] }
+}
+
+function errorMessage(error: unknown) {
+  return error instanceof Error ? error.message : 'An unexpected scanning error occurred.'
+}
+
+function BlobImage({
+  blob,
+  alt,
+  className,
+}: {
+  blob: Blob
+  alt: string
+  className?: string
+}) {
+  const imageRef = useRef<HTMLImageElement>(null)
+  useEffect(() => {
+    const objectUrl = URL.createObjectURL(blob)
+    const image = imageRef.current
+    if (image) image.src = objectUrl
+    return () => {
+      URL.revokeObjectURL(objectUrl)
+      image?.removeAttribute('src')
+    }
+  }, [blob])
+
+  return <img ref={imageRef} className={className} alt={alt} />
+}
+
+function storedPageToPreparedPage(page: StoredPage): PreparedPage {
+  return {
+    pageIndex: page.pageIndex,
+    warpedGray: new Uint8Array(page.warpedGray),
+    previewBlob: page.previewBlob,
+    detectedMarkers: page.detectedMarkers,
+  }
+}
+
+function SheetUpload({
+  pageIndex,
+  sheet,
+  onSelect,
+}: {
+  pageIndex: PageIndex
+  sheet: SheetState
+  onSelect: (pageIndex: PageIndex, file: File) => void
+}) {
+  return (
+    <label className={`sheet-upload ${sheet.status === 'ready' ? 'is-ready' : ''}`}>
+      <span className="sheet-upload-copy">
+        <span className="sheet-upload-title">Sheet {pageIndex + 1}</span>
+        <span className="sheet-upload-subtitle">
+          {sheet.status === 'processing'
+            ? 'Finding page markers…'
+            : sheet.status === 'extracting'
+              ? 'Extracting handwriting…'
+              : sheet.fileName ?? 'Choose a photo'}
+        </span>
+      </span>
+      <input
+        type="file"
+        accept="image/*"
+        aria-label={`Upload Sheet ${pageIndex + 1} photo`}
+        onChange={(event) => {
+          const file = event.currentTarget.files?.[0]
+          if (file) onSelect(pageIndex, file)
+        }}
+      />
+      <span className="sheet-upload-action">
+        {sheet.status === 'processing' || sheet.status === 'extracting'
+          ? <span className="spinner" aria-hidden="true" />
+          : sheet.status === 'ready'
+            ? 'Replace'
+            : 'Upload'}
+      </span>
+      {sheet.error && <span className="sheet-upload-error">{sheet.error}</span>}
+    </label>
+  )
+}
+
+function GlyphCard({ glyph }: { glyph?: ExtractedGlyph }) {
+  const statusClass = glyph?.missing
+    ? 'glyph-card-missing'
+    : glyph?.touchesEdge
+      ? 'glyph-card-edge'
+      : ''
+
+  return (
+    <article
+      className={`glyph-card ${statusClass}`}
+      title={
+        glyph
+          ? `Size ${glyph.wMm.toFixed(2)} × ${glyph.hMm.toFixed(2)} mm; ${glyph.offsetBelowBaselineMm.toFixed(2)} mm below baseline; ${glyph.leftPadMm.toFixed(2)} mm left padding`
+          : undefined
+      }
+    >
+      <span className="glyph-card-label">{glyph?.label ?? '—'}</span>
+      <span className="glyph-card-preview">
+        {glyph && !glyph.missing ? (
+          <BlobImage blob={glyph.blob} alt="" />
+        ) : (
+          <span>{glyph?.missing ? 'Missing' : 'Not scanned'}</span>
+        )}
+      </span>
+      <span className="glyph-card-state">
+        {glyph?.missing ? 'Missing' : glyph?.touchesEdge ? 'Touches edge' : glyph ? `${glyph.wMm.toFixed(1)} × ${glyph.hMm.toFixed(1)} mm` : '—'}
+      </span>
+    </article>
+  )
+}
+
+function ScanOverlay({ prepared }: { prepared: PreparedPage }) {
+  const pageZones = STENCIL_LAYOUT.grid.writingZones.filter(
+    (zone) => zone.pageNumber === prepared.pageIndex + 1,
+  )
+
+  return (
+    <svg
+      className="scan-overlay"
+      viewBox={`0 0 ${WARPED_PAGE_WIDTH} ${WARPED_PAGE_HEIGHT}`}
+      role="img"
+      aria-label="Cell, baseline, and corner marker overlay"
+    >
+      {pageZones.map((zone) => {
+        const cell = pdfRectToPixels(zone.cellRectPt)
+        const baseline = pdfRectToPixels({
+          xPt: zone.cellRectPt.xPt,
+          yPt: zone.baselineYPt,
+          widthPt: zone.cellRectPt.widthPt,
+          heightPt: 0,
+        })
+        return (
+          <g key={`${zone.row}-${zone.column}`}>
+            <rect
+              x={cell.x}
+              y={cell.y}
+              width={cell.width}
+              height={cell.height}
+              fill="none"
+              stroke="#30a46c"
+              strokeWidth="2"
+            />
+            <line
+              x1={baseline.x}
+              y1={baseline.y}
+              x2={baseline.x + baseline.width}
+              y2={baseline.y}
+              stroke="#7ca8df"
+              strokeWidth="2"
+            />
+          </g>
+        )
+      })}
+      {prepared.detectedMarkers.map((marker, index) => (
+        <circle
+          key={index}
+          cx={marker.x}
+          cy={marker.y}
+          r="17"
+          fill="#ef444455"
+          stroke="#c2413b"
+          strokeWidth="4"
+        />
+      ))}
+    </svg>
+  )
+}
+
+function ScannerPage() {
+  const [sheets, setSheets] = useState<SheetsState>([emptySheet(), emptySheet()])
+  const [activePage, setActivePage] = useState<PageIndex>(0)
+  const [threshold, setThreshold] = useState(0.6)
+  const [isExtracting, setIsExtracting] = useState(false)
+  const [isLoadingSamples, setIsLoadingSamples] = useState(false)
+  const [sampleError, setSampleError] = useState('')
+  const [restoreError, setRestoreError] = useState('')
+  const runId = useRef(0)
+
+  function updateSheet(pageIndex: PageIndex, updater: (sheet: SheetState) => SheetState) {
+    setSheets((current) =>
+      pageIndex === 0
+        ? [updater(current[0]), current[1]]
+        : [current[0], updater(current[1])],
+    )
+  }
+
+  useEffect(() => {
+    let active = true
+    const restore = async () => {
+      try {
+        const stored = await Promise.all(
+          ([0, 1] as const).map(async (pageIndex) => {
+            const page = await loadStoredPage(pageIndex)
+            if (!page) return undefined
+            const glyphs = await loadStoredGlyphs(pageIndex)
+            return {
+              pageIndex,
+              page,
+              glyphs,
+            }
+          }),
+        )
+        if (!active) return
+        const latestPage = stored
+          .filter((entry) => Boolean(entry))
+          .map((entry) => entry?.page)
+          .filter((page): page is StoredPage => Boolean(page))
+          .sort((a, b) => b.updatedAt - a.updatedAt)[0]
+        if (latestPage) setThreshold(latestPage.threshold)
+        setSheets([
+          stored[0]
+            ? {
+                status: 'ready',
+                source: stored[0].page.source,
+                fileName: stored[0].page.fileName,
+                prepared: storedPageToPreparedPage(stored[0].page),
+                glyphs: stored[0].glyphs,
+              }
+            : emptySheet(),
+          stored[1]
+            ? {
+                status: 'ready',
+                source: stored[1].page.source,
+                fileName: stored[1].page.fileName,
+                prepared: storedPageToPreparedPage(stored[1].page),
+                glyphs: stored[1].glyphs,
+              }
+            : emptySheet(),
+        ])
+      } catch (error) {
+        if (active) setRestoreError(errorMessage(error))
+      }
+    }
+
+    void restore()
+    return () => {
+      active = false
+    }
+  }, [])
+
+  const preparedSheet1 = sheets[0].prepared
+  const preparedSheet2 = sheets[1].prepared
+  const sourceSheet1 = preparedSheet1 ? sheets[0].source : undefined
+  const sourceSheet2 = preparedSheet2 ? sheets[1].source : undefined
+  const fileNameSheet1 = preparedSheet1 ? sheets[0].fileName : undefined
+  const fileNameSheet2 = preparedSheet2 ? sheets[1].fileName : undefined
+  const extractionTargets = useMemo(() => {
+    const targets: ExtractionTarget[] = []
+    if (preparedSheet1) {
+      targets.push({
+        prepared: preparedSheet1,
+        source: sourceSheet1,
+        fileName: fileNameSheet1,
+      })
+    }
+    if (preparedSheet2) {
+      targets.push({
+        prepared: preparedSheet2,
+        source: sourceSheet2,
+        fileName: fileNameSheet2,
+      })
+    }
+    return targets
+  }, [
+    preparedSheet1,
+    preparedSheet2,
+    sourceSheet1,
+    sourceSheet2,
+    fileNameSheet1,
+    fileNameSheet2,
+  ])
+
+  useEffect(() => {
+    const targets = extractionTargets
+    if (targets.length === 0) return
+
+    let active = true
+    const currentRun = ++runId.current
+    const timer = window.setTimeout(() => {
+      setIsExtracting(true)
+      for (const sheet of targets) {
+        updateSheet(sheet.prepared.pageIndex, (current) => ({
+          ...current,
+          status: 'extracting',
+          error: undefined,
+        }))
+      }
+
+      void (async () => {
+        try {
+          for (const sheet of targets) {
+            const prepared = sheet.prepared
+
+            try {
+              const glyphs = await extractGlyphs(prepared, prepared.pageIndex, threshold)
+              if (!active || currentRun !== runId.current) return
+              if (sheet.source) {
+                await saveProcessedPage(
+                  prepared,
+                  sheet.source,
+                  sheet.fileName ?? `sheet-${prepared.pageIndex + 1}`,
+                  threshold,
+                  glyphs,
+                )
+              } else {
+                await saveGlyphs(prepared.pageIndex, threshold, glyphs)
+              }
+              if (!active || currentRun !== runId.current) return
+              updateSheet(prepared.pageIndex, (current) => ({
+                ...current,
+                status: 'ready',
+                glyphs,
+                error: undefined,
+              }))
+            } catch (error) {
+              if (!active || currentRun !== runId.current) return
+              updateSheet(prepared.pageIndex, (current) => ({
+                ...current,
+                status: 'error',
+                error: errorMessage(error),
+              }))
+            }
+          }
+        } finally {
+          if (active && currentRun === runId.current) setIsExtracting(false)
+        }
+      })()
+    }, 180)
+
+    return () => {
+      active = false
+      window.clearTimeout(timer)
+      if (currentRun === runId.current) {
+        runId.current += 1
+        setIsExtracting(false)
+      }
+    }
+  }, [threshold, extractionTargets])
+
+  const activeSheet = sheets[activePage]
+  const glyphsByCell = useMemo(
+    () => new Map(activeSheet.glyphs.map((glyph) => [`${glyph.row}:${glyph.column}`, glyph])),
+    [activeSheet.glyphs],
+  )
+  const currentZones = STENCIL_LAYOUT.grid.writingZones.filter(
+    (zone) => zone.pageNumber === activePage + 1,
+  )
+  const sampleEntries = Object.entries(sampleImageUrls).sort(([a], [b]) =>
+    a.localeCompare(b),
+  )
+
+  async function processFile(pageIndex: PageIndex, file: File) {
+    setSampleError('')
+    runId.current += 1
+    setIsExtracting(false)
+    setActivePage(pageIndex)
+    updateSheet(pageIndex, () => ({
+      status: 'processing',
+      source: file,
+      fileName: file.name,
+      glyphs: [],
+    }))
+
+    const objectUrl = URL.createObjectURL(file)
+    const image = new Image()
+    try {
+      image.src = objectUrl
+      await image.decode()
+      const prepared = await preparePage(image, pageIndex)
+      updateSheet(pageIndex, (current) => ({
+        ...current,
+        prepared,
+        status: 'extracting',
+        error: undefined,
+      }))
+    } catch (error) {
+      updateSheet(pageIndex, (current) => ({
+        ...current,
+        status: 'error',
+        error: errorMessage(error),
+      }))
+    } finally {
+      URL.revokeObjectURL(objectUrl)
+    }
+  }
+
+  async function loadSamplePhotos() {
+    setSampleError('')
+    if (sampleEntries.length < 2) {
+      setSampleError(
+        'Add two JPG, PNG, or WebP sample photos to /fixtures, then restart the app.',
+      )
+      return
+    }
+
+    setIsLoadingSamples(true)
+    try {
+      const files = await Promise.all(
+        sampleEntries.slice(0, 2).map(async ([path, url]) => {
+          const response = await fetch(url)
+          if (!response.ok) throw new Error(`Could not load sample photo ${path}.`)
+          const blob = await response.blob()
+          return new File([blob], path.split('/').pop() ?? 'sample-photo', {
+            type: blob.type,
+          })
+        }),
+      )
+      const firstFile = files[0]
+      const secondFile = files[1]
+      if (!firstFile || !secondFile) {
+        throw new Error('Both sample photo files must be available.')
+      }
+      await Promise.all([processFile(0, firstFile), processFile(1, secondFile)])
+    } catch (error) {
+      setSampleError(errorMessage(error))
+    } finally {
+      setIsLoadingSamples(false)
+    }
+  }
+
+  return (
+    <section className="scanner-page">
+      <div className="scanner-heading">
+        <div>
+          <p className="eyebrow"><span className="eyebrow-dot" /> PHASE 02 · SCAN TO GLYPH</p>
+          <h1>Your letters,<br />made digital.</h1>
+          <p className="scanner-intro">
+            Photograph each printed sheet, then review the handwriting extracted from every cell.
+          </p>
+        </div>
+        <button
+          className="sample-button"
+          type="button"
+          onClick={() => void loadSamplePhotos()}
+          disabled={isLoadingSamples}
+        >
+          {isLoadingSamples ? 'Loading samples…' : 'Load sample photos'}
+        </button>
+      </div>
+
+      <div className="scanner-controls">
+        <div className="sheet-slots">
+          <SheetUpload pageIndex={0} sheet={sheets[0]} onSelect={processFile} />
+          <SheetUpload pageIndex={1} sheet={sheets[1]} onSelect={processFile} />
+        </div>
+        <label className="threshold-control">
+          <span className="threshold-title">
+            Ink threshold <strong>{threshold.toFixed(2)}</strong>
+          </span>
+          <input
+            type="range"
+            min="0.3"
+            max="0.9"
+            step="0.01"
+            value={threshold}
+            onChange={(event) => setThreshold(Number(event.currentTarget.value))}
+            disabled={!preparedSheet1 && !preparedSheet2}
+          />
+          <span className="threshold-caption">Only glyph extraction reruns as you adjust.</span>
+        </label>
+      </div>
+
+      {(sampleError || restoreError) && (
+        <p className="scan-alert" role="alert">{sampleError || restoreError}</p>
+      )}
+
+      <div className="debug-layout">
+        <section className="warped-preview">
+          <div className="section-heading">
+            <div>
+              <p className="section-eyebrow">01 — ALIGNED PAGE</p>
+              <h2>Debug preview</h2>
+            </div>
+            <div className="page-tabs" role="tablist" aria-label="Scanned sheet">
+              {([0, 1] as const).map((pageIndex) => (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activePage === pageIndex}
+                  className={activePage === pageIndex ? 'is-active' : ''}
+                  key={pageIndex}
+                  onClick={() => setActivePage(pageIndex)}
+                >
+                  Sheet {pageIndex + 1}
+                </button>
+              ))}
+            </div>
+          </div>
+          {activeSheet.prepared ? (
+            <>
+              <div className="warped-page">
+                <BlobImage
+                  blob={activeSheet.prepared.previewBlob}
+                  alt={`Aligned grayscale Sheet ${activePage + 1}`}
+                />
+                <ScanOverlay prepared={activeSheet.prepared} />
+              </div>
+              <div className="preview-legend">
+                <span><i className="legend-cell" /> Cell guides</span>
+                <span><i className="legend-baseline" /> Baselines</span>
+                <span><i className="legend-marker" /> Markers</span>
+              </div>
+            </>
+          ) : (
+            <div className="empty-preview">
+              <span className="empty-preview-icon" aria-hidden="true">＋</span>
+              <strong>Upload a stencil photo</strong>
+              <span>Use a clear, well-lit photo of a completed sheet.</span>
+            </div>
+          )}
+        </section>
+
+        <section className="glyph-results">
+          <div className="section-heading">
+            <div>
+              <p className="section-eyebrow">02 — EXTRACTED CELLS</p>
+              <h2>Glyph library</h2>
+            </div>
+            <span className="glyph-count">
+              {activeSheet.glyphs.filter((glyph) => !glyph.missing).length} / {currentZones.length}
+            </span>
+          </div>
+          <div className="glyph-grid">
+            {currentZones.map((zone) => (
+              <GlyphCard
+                key={`${zone.row}:${zone.column}`}
+                glyph={glyphsByCell.get(`${zone.row}:${zone.column}`)}
+              />
+            ))}
+          </div>
+          <div className="glyph-legend">
+            <span><i className="legend-missing" /> Missing</span>
+            <span><i className="legend-edge" /> Ink touches zone edge</span>
+            {isExtracting && <span className="extracting-status">Updating glyphs…</span>}
+          </div>
+        </section>
+      </div>
+    </section>
+  )
+}
+
+export default ScannerPage

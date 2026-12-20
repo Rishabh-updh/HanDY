@@ -1,0 +1,130 @@
+import type { ExtractedGlyph, PageIndex, PreparedPage } from './scanStencil'
+
+const DATABASE_NAME = 'handy-glyph-library'
+const DATABASE_VERSION = 1
+const PAGE_STORE = 'scanned-pages'
+const GLYPH_STORE = 'glyphs'
+
+export type StoredPage = {
+  pageIndex: PageIndex
+  fileName: string
+  source: Blob
+  warpedGray: Uint8Array
+  previewBlob: Blob
+  detectedMarkers: PreparedPage['detectedMarkers']
+  threshold: number
+  updatedAt: number
+}
+
+let databasePromise: Promise<IDBDatabase> | undefined
+
+function openDatabase() {
+  if (databasePromise) return databasePromise
+
+  databasePromise = new Promise<IDBDatabase>((resolve, reject) => {
+    const request = indexedDB.open(DATABASE_NAME, DATABASE_VERSION)
+    request.onupgradeneeded = () => {
+      const database = request.result
+      if (!database.objectStoreNames.contains(PAGE_STORE)) {
+        database.createObjectStore(PAGE_STORE, { keyPath: 'pageIndex' })
+      }
+      if (!database.objectStoreNames.contains(GLYPH_STORE)) {
+        const glyphs = database.createObjectStore(GLYPH_STORE, { keyPath: 'id' })
+        glyphs.createIndex('pageIndex', 'pageIndex')
+      }
+    }
+    request.onsuccess = () => resolve(request.result)
+    request.onerror = () => reject(request.error ?? new Error('Could not open glyph storage.'))
+    request.onblocked = () => reject(new Error('Glyph storage is blocked by another tab.'))
+  })
+
+  return databasePromise
+}
+
+function transactionComplete(transaction: IDBTransaction) {
+  return new Promise<void>((resolve, reject) => {
+    transaction.oncomplete = () => resolve()
+    transaction.onerror = () =>
+      reject(transaction.error ?? new Error('Could not save glyph data.'))
+    transaction.onabort = () =>
+      reject(transaction.error ?? new Error('Glyph storage transaction was aborted.'))
+  })
+}
+
+export async function saveProcessedPage(
+  prepared: PreparedPage,
+  source: Blob,
+  fileName: string,
+  threshold: number,
+  glyphs: ExtractedGlyph[],
+) {
+  const database = await openDatabase()
+  const transaction = database.transaction([PAGE_STORE, GLYPH_STORE], 'readwrite')
+  const done = transactionComplete(transaction)
+  const pages = transaction.objectStore(PAGE_STORE)
+  const storedPage: StoredPage = {
+    pageIndex: prepared.pageIndex,
+    fileName,
+    source,
+    warpedGray: prepared.warpedGray,
+    previewBlob: prepared.previewBlob,
+    detectedMarkers: prepared.detectedMarkers,
+    threshold,
+    updatedAt: Date.now(),
+  }
+
+  pages.put(storedPage)
+  for (const glyph of glyphs) {
+    transaction.objectStore(GLYPH_STORE).put(glyph)
+  }
+  await done
+}
+
+export async function saveGlyphs(
+  pageIndex: PageIndex,
+  threshold: number,
+  glyphs: ExtractedGlyph[],
+) {
+  const database = await openDatabase()
+  const transaction = database.transaction([PAGE_STORE, GLYPH_STORE], 'readwrite')
+  const done = transactionComplete(transaction)
+  const pages = transaction.objectStore(PAGE_STORE)
+  const pageRequest = pages.get(pageIndex)
+
+  pageRequest.onsuccess = () => {
+    const storedPage = pageRequest.result as StoredPage | undefined
+    if (storedPage) {
+      pages.put({ ...storedPage, threshold, updatedAt: Date.now() })
+    }
+    const store = transaction.objectStore(GLYPH_STORE)
+    for (const glyph of glyphs) store.put(glyph)
+  }
+  pageRequest.onerror = () => transaction.abort()
+
+  await done
+}
+
+export async function loadStoredPage(pageIndex: PageIndex) {
+  const database = await openDatabase()
+  const transaction = database.transaction(PAGE_STORE, 'readonly')
+  const request = transaction.objectStore(PAGE_STORE).get(pageIndex)
+  return new Promise<StoredPage | undefined>((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result as StoredPage | undefined)
+    request.onerror = () =>
+      reject(request.error ?? new Error(`Could not load Sheet ${pageIndex + 1}.`))
+  })
+}
+
+export async function loadStoredGlyphs(pageIndex: PageIndex) {
+  const database = await openDatabase()
+  const transaction = database.transaction(GLYPH_STORE, 'readonly')
+  const request = transaction
+    .objectStore(GLYPH_STORE)
+    .index('pageIndex')
+    .getAll(IDBKeyRange.only(pageIndex))
+  return new Promise<ExtractedGlyph[]>((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result as ExtractedGlyph[])
+    request.onerror = () =>
+      reject(request.error ?? new Error(`Could not load Sheet ${pageIndex + 1} glyphs.`))
+  })
+}
