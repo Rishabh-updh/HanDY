@@ -130,3 +130,25 @@ Mac against the renderer. Training or adapting a writer-specific model should
 wait until there are enough varied samples to validate it. The current local
 calibration is a measured statistical adjustment; it does not train a neural
 network or change the scanned letter shapes.
+
+The **Glyph library** now reports saved standard-character coverage and saved
+variant coverage. The current stencil provides 96 standard slots and 60 extra
+variant slots for 20 lowercase letters. Completing these gives the future
+model a stronger personal sample set; the counts are readiness guidance, not a
+claim that training is happening. **Download local dataset** packages the
+currently saved glyph crops and labels as JSON in the browser. It excludes the
+original scanned page photos and does not transmit the data.
+
+## Model feasibility check
+
+Apple's [MLX framework](https://developer.apple.com/videos/play/wwdc2025/315/)
+is designed for Apple silicon and supports on-device training and inference,
+but it is a runtime, not a ready handwriting generator. DiffBrush is the
+closest research match because it generates full text lines conditioned on
+content and a handwriting style reference. Its [official setup](https://github.com/dailenson/DiffBrush)
+currently pins Python 3.8 and its test command requests four CUDA devices plus
+a Stable Diffusion v1.5 VAE, so it is not drop-in for this M2 Mac. The next
+technical gate is to check the model checkpoint's license and dependency
+requirements, then run a small compatibility benchmark in an isolated local
+environment before adding any dependency to HanDY. No runtime or checkpoint
+has been installed.

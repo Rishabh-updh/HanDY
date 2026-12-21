@@ -4,6 +4,7 @@ import {
   loadAllStoredGlyphs,
 } from './lib/glyphDatabase'
 import type { ExtractedGlyph } from './lib/scanStencil'
+import { STENCIL_LAYOUT } from './stencilLayout'
 import './GlyphLibraryPage.css'
 
 function GlyphImage({ glyph }: { glyph: ExtractedGlyph }) {
@@ -22,11 +23,25 @@ function GlyphImage({ glyph }: { glyph: ExtractedGlyph }) {
   return <img ref={imageRef} alt={`${glyph.label} handwriting sample`} />
 }
 
+function blobAsDataUrl(blob: Blob) {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () =>
+      typeof reader.result === 'string'
+        ? resolve(reader.result)
+        : reject(new Error('Could not encode a saved glyph image.'))
+    reader.onerror = () => reject(reader.error ?? new Error('Could not read a saved glyph image.'))
+    reader.readAsDataURL(blob)
+  })
+}
+
 function GlyphLibraryPage() {
   const [glyphs, setGlyphs] = useState<ExtractedGlyph[]>([])
   const [isLoading, setIsLoading] = useState(true)
   const [deletingId, setDeletingId] = useState('')
   const [error, setError] = useState('')
+  const [exportMessage, setExportMessage] = useState('')
+  const [isExporting, setIsExporting] = useState(false)
 
   useEffect(() => {
     let active = true
@@ -69,6 +84,34 @@ function GlyphLibraryPage() {
       }))
   }, [glyphs])
 
+  const readiness = useMemo(() => {
+    const labels = new Set(glyphs.map((glyph) => glyph.label))
+    const standardSlots = STENCIL_LAYOUT.grid.writingZones
+    const variantSlots = STENCIL_LAYOUT.variantSheets.writingZones
+    const standardCaptured = standardSlots.filter((slot) => labels.has(slot.label)).length
+    const variantsCaptured = variantSlots.filter(
+      (slot) => typeof slot.label === 'string' && labels.has(slot.label),
+    ).length
+    const variantCharacters = new Set(
+      variantSlots
+        .map((slot) => slot.character)
+        .filter((character): character is string => typeof character === 'string'),
+    )
+    const variantCoverage = [...variantCharacters].filter((character) =>
+      variantSlots
+        .filter((slot) => slot.character === character)
+        .every((slot) => typeof slot.label === 'string' && labels.has(slot.label)),
+    ).length
+    return {
+      standardCaptured,
+      standardTotal: standardSlots.length,
+      variantsCaptured,
+      variantsTotal: variantSlots.length,
+      variantCoverage,
+      variantCharacterTotal: variantCharacters.size,
+    }
+  }, [glyphs])
+
   async function removeGlyph(glyph: ExtractedGlyph) {
     setDeletingId(glyph.id)
     setError('')
@@ -83,6 +126,54 @@ function GlyphLibraryPage() {
       )
     } finally {
       setDeletingId('')
+    }
+  }
+
+  async function exportTrainingDataset() {
+    if (glyphs.length === 0) return
+    setIsExporting(true)
+    setExportMessage('Preparing the local dataset…')
+    try {
+      const samples = await Promise.all(
+        glyphs.map(async (glyph) => ({
+          character: glyph.char,
+          label: glyph.label,
+          variant: glyph.variant ?? 1,
+          pageIndex: glyph.pageIndex,
+          widthMm: glyph.wMm,
+          heightMm: glyph.hMm,
+          baselineOffsetMm: glyph.offsetBelowBaselineMm,
+          inkAreaPx: glyph.inkAreaPx,
+          touchesEdge: glyph.touchesEdge,
+          mimeType: glyph.blob.type || 'image/png',
+          imageDataUrl: await blobAsDataUrl(glyph.blob),
+        })),
+      )
+      const dataset = {
+        schemaVersion: 1,
+        exportedAt: new Date().toISOString(),
+        source: 'HanDY local glyph library',
+        sampleCount: samples.length,
+        samples,
+      }
+      const file = new Blob([JSON.stringify(dataset)], {
+        type: 'application/json',
+      })
+      const url = URL.createObjectURL(file)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = 'handy-local-glyph-dataset.json'
+      link.click()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+      setExportMessage(`Prepared ${samples.length} saved glyph samples locally.`)
+    } catch (exportError) {
+      setExportMessage(
+        exportError instanceof Error
+          ? exportError.message
+          : 'Could not prepare the local dataset.',
+      )
+    } finally {
+      setIsExporting(false)
     }
   }
 
@@ -102,6 +193,58 @@ function GlyphLibraryPage() {
       </header>
 
       {error && <p className="glyph-library-error" role="alert">{error}</p>}
+
+      {!isLoading && (
+        <section className="glyph-readiness" aria-labelledby="glyph-readiness-title">
+          <div>
+            <p className="eyebrow">LOCAL MODEL DATA</p>
+            <h2 id="glyph-readiness-title">Training data readiness</h2>
+            <p>
+              These counts show how much of the stencil library is saved on this
+              device. More handwritten variants give a future local model more
+              of your real letter shapes to learn from.
+            </p>
+          </div>
+          <div className="glyph-readiness-metrics">
+            <div>
+              <strong>{readiness.standardCaptured} / {readiness.standardTotal}</strong>
+              <span>standard characters saved</span>
+            </div>
+            <div>
+              <strong>{readiness.variantsCaptured} / {readiness.variantsTotal}</strong>
+              <span>variant samples saved</span>
+            </div>
+            <div>
+              <strong>{readiness.variantCoverage} / {readiness.variantCharacterTotal}</strong>
+              <span>letters with all three extra variants</span>
+            </div>
+          </div>
+          <p className="glyph-readiness-next">
+            Next: finish the standard sheet, then scan the variant sheets for
+            e, t, a, o, i, n, s, r, h, l, d, c, u, m, g, y, p, b, w, and f.
+            Model training is not active yet; the current calibration only
+            measures saved scans locally.
+          </p>
+          <div className="glyph-export-row">
+            <button
+              className="glyph-export-button"
+              type="button"
+              disabled={glyphs.length === 0 || isExporting}
+              onClick={() => void exportTrainingDataset()}
+            >
+              {isExporting ? 'Preparing dataset…' : 'Download local dataset'}
+            </button>
+            <span>
+              Includes saved glyph crops and labels; created in this browser only.
+            </span>
+          </div>
+          {exportMessage && (
+            <p className="glyph-readiness-next" role="status">
+              {exportMessage}
+            </p>
+          )}
+        </section>
+      )}
 
       {isLoading ? (
         <div className="glyph-library-empty">Loading your saved glyphs…</div>
