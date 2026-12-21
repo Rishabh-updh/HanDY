@@ -27,7 +27,9 @@ centres are in PDF points from the bottom-left. The scanner converts these
 coordinates through one helper in `src/lib/stencilCoordinates.ts`. The config
 includes all 96 writing-zone rectangles, 30 mm cells, the instruction line,
 and 10 mm corner markers inset 9 mm from the page edges. The top-left marker
-has a white orientation dot.
+has a white orientation dot. Short pale dotted marks use a 3.5 mm x-height,
+6 mm cap-height, baseline alignment for periods and commas, and 3.5 mm / 6 mm
+heights for colon-semicolon centers and quotes.
 
 ## Scan to glyph
 
@@ -58,4 +60,73 @@ slant, word sizing, layout and ink effects, with **Neat**, **Normal**, and
 **Rushed** presets; fatigue is optional. The scan filter is shared by the live
 preview and the **Download PDF** export. Use **Reseed** to generate a new
 variation. Characters without stored glyphs are skipped and listed below the
-preview.
+preview with occurrence counts.
+
+The **Write** page also accepts Microsoft Word `.docx` files by file chooser or
+drag and drop. Headings, paragraphs, and numbered or bulleted list items are
+converted into the existing editable text workflow. Images, tables, equations,
+and other content that cannot be converted are reported. Export the rendered
+pages with **Export PDF**; the file uses the document name with
+`-handwritten.pdf` appended. Pages are encoded sequentially to limit memory use.
+Upload PNG, JPEG, or WebP diagrams to insert image blocks between document
+blocks. Move them in the flow and adjust their width; aspect ratio is preserved
+and oversized images are fitted to the printable page area.
+
+## Local handwriting-style proof of concept
+
+The **Write** page includes an optional local style profile measured from the
+approved three-line sample:
+
+1. `Hi my name is Rishabh`
+2. `This is my winter project HanDY.`
+3. `I would love for this to work`
+
+The approved-photo measurements are approximate image-analysis signals, not a
+generative AI model:
+about 4.6° right slant, 82 px average ink-band height, 6 px median horizontal
+stroke run (about 7.3% of the ink-band height), 1.3× word-gap-to-character
+advance, and 2.9% variation in line-band height. The photo suggests an ink band
+about 29% of its rule spacing, but that image has no known physical scale and
+does not identify the lowercase x-height precisely. The renderer therefore
+uses a separate adjustable print target: 42% of selected line spacing by
+default (3.36 mm at 8 mm), with a cap to keep the full glyph envelope within
+each line. The profile also adds a consistent glyph slant, tunes word spacing
+and ink spread, and keeps baseline and size variation restrained. The three
+lines also do not cover the full alphabet or punctuation.
+
+The profile is deterministic style measurement and renderer control, not
+generative AI. Its lowercase print target can be tuned separately from the
+photo measurements. The photo is not bundled; the three approved strings are
+included only for the preview button, alongside aggregate numeric measurements.
+The photo and runtime documents or glyph data are not uploaded or sent to a
+service. **Calibrate from saved lowercase scans** estimates the slant of saved
+lowercase stem glyphs from their ink pixels on this device and updates the
+slant control. It needs scanned glyphs and does not upload them. Turn off **Use
+approved handwriting measurements** to return to the existing renderer
+settings. Use **Preview the three approved lines** to compare output, and
+adjust the profile controls if needed.
+
+No Python package or model is installed or downloaded for this proof of
+concept. The current machine is an Apple M2 MacBook Air with 8 GB RAM and
+Python 3.14.2. PyTorch 2.16.0 has a 119 MiB macOS arm64 / Python 3.14 wheel and
+MLX 0.33.0 has a 0.7 MiB wheel, but neither runtime is installed. A suitable
+research model exists: the official [DiffBrush implementation](https://github.com/dailenson/DiffBrush)
+is MIT-licensed, but its checked-in environment pins Python 3.8 and PyTorch
+1.13.1, its sample command uses four CUDA devices, and it also requires a
+Stable Diffusion v1.5 VAE. A [community model listing](https://hyper.ai/en/notebooks/diffbrush-handwritten-text-line-generation)
+reports a roughly 1.1 GB DiffBrush checkpoint; the official repository does
+not publish a file size, and I found no separate checkpoint license there.
+The VAE has its own [CreativeML OpenRAIL-M license](https://huggingface.co/stable-diffusion-v1-5/stable-diffusion-v1-5).
+This CUDA-oriented setup is not a verified fit for this Mac. Three short lines
+are also too little data to train or validate a reliable writer-specific
+generator. No model or runtime document data is sent off-device by HanDY.
+The photo measurements used the already-installed system NumPy and Pillow;
+neither is a HanDY runtime dependency.
+
+The practical next steps toward a real generative model are to collect several
+clean standard and variant sheets, check that lowercase, capitals, digits, and
+punctuation are represented, then evaluate a small local model/runtime on this
+Mac against the renderer. Training or adapting a writer-specific model should
+wait until there are enough varied samples to validate it. The current local
+calibration is a measured statistical adjustment; it does not train a neural
+network or change the scanned letter shapes.

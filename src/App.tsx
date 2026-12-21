@@ -11,11 +11,19 @@ function App() {
   const [activeView, setActiveView] = useState<
     'stencil' | 'scanner' | 'writer' | 'library'
   >('stencil')
+  const [previewPage, setPreviewPage] = useState(0)
   const [downloadAction, setDownloadAction] = useState<DownloadAction | null>(null)
   const [error, setError] = useState('')
-  const { page, grid, cells, markers, instruction } = STENCIL_LAYOUT
+  const { page, grid, cells, markers, instruction, alignmentGuides } = STENCIL_LAYOUT
   const cellsPerPage = grid.columns * grid.rows
   const pointToPageWidthRatio = 25.4 / 72 / page.widthMm * 100
+  const previewCells = cells.slice(
+    previewPage * cellsPerPage,
+    (previewPage + 1) * cellsPerPage,
+  )
+  const previewZones = grid.writingZones.filter(
+    (zone) => zone.pageNumber === previewPage + 1,
+  )
 
   async function handleDownload(action: DownloadAction) {
     setDownloadAction(action)
@@ -148,7 +156,19 @@ function App() {
         <div className="preview-wrap" aria-label="Preview of the printable handwriting stencil">
           <div className="preview-caption">
             <span>THE STARTING POINT</span>
-            <span>01 — {String(page.count).padStart(2, '0')}</span>
+            <div className="preview-page-switch" role="group" aria-label="Stencil preview page">
+              {Array.from({ length: page.count }, (_, index) => (
+                <button
+                  type="button"
+                  key={index}
+                  aria-label={`Preview page ${index + 1}`}
+                  aria-pressed={previewPage === index}
+                  onClick={() => setPreviewPage(index)}
+                >
+                  {String(index + 1).padStart(2, '0')}
+                </button>
+              ))}
+            </div>
           </div>
           <div
             className="paper"
@@ -201,47 +221,65 @@ function App() {
                 gridTemplateRows: `repeat(${grid.rows}, minmax(0, 1fr))`,
               }}
             >
-              {cells.slice(0, cellsPerPage).map((cell, index) => (
-                <div
-                  className="preview-cell"
-                  key={`${cell.character}-${index}`}
-                  style={{
-                    borderColor: grid.borderColorHex,
-                    borderWidth: `${grid.borderThicknessPt * pointToPageWidthRatio}cqw`,
-                  }}
-                >
-                  <span
-                    className="preview-label"
+              {previewCells.map((cell, index) => {
+                const zone = previewZones[index]
+                if (!zone) return null
+
+                return (
+                  <div
+                    className="preview-cell"
+                    key={`${cell.character}-${index}`}
                     style={{
-                      height: `${grid.labelStripRatio * 100}%`,
-                      color: grid.labelColorHex,
-                      fontSize: `${grid.labelSizePt * pointToPageWidthRatio}cqw`,
+                      borderColor: grid.borderColorHex,
+                      borderWidth: `${grid.borderThicknessPt * pointToPageWidthRatio}cqw`,
                     }}
                   >
-                    {cell.label}
-                  </span>
-                  <i
-                    className="label-divider"
-                    style={{
-                      top: `${grid.labelStripRatio * 100}%`,
-                      borderTopColor: grid.dividerColorHex,
-                      borderTopWidth: `${grid.dividerThicknessPt * pointToPageWidthRatio}cqw`,
-                    }}
-                  />
-                  <i
-                    className="baseline-line"
-                    style={{
-                      bottom: `${grid.baselineFromBottomRatio * 100}%`,
-                      borderTopColor: grid.baselineColorHex,
-                      borderTopWidth: `${grid.baselineThicknessPt * pointToPageWidthRatio}cqw`,
-                    }}
-                  />
-                </div>
-              ))}
+                    <span
+                      className="preview-label"
+                      style={{
+                        height: `${grid.labelStripRatio * 100}%`,
+                        color: grid.labelColorHex,
+                        fontSize: `${grid.labelSizePt * pointToPageWidthRatio}cqw`,
+                      }}
+                    >
+                      {cell.label}
+                    </span>
+                    <i
+                      className="label-divider"
+                      style={{
+                        top: `${grid.labelStripRatio * 100}%`,
+                        borderTopColor: grid.dividerColorHex,
+                        borderTopWidth: `${grid.dividerThicknessPt * pointToPageWidthRatio}cqw`,
+                      }}
+                    />
+                    <i
+                      className="baseline-line"
+                      style={{
+                        bottom: `${grid.baselineFromBottomRatio * 100}%`,
+                        borderTopColor: grid.baselineColorHex,
+                        borderTopWidth: `${grid.baselineThicknessPt * pointToPageWidthRatio}cqw`,
+                      }}
+                    />
+                    {zone.alignmentGuide && (
+                      <i
+                        className={`writing-guide writing-guide-${zone.alignmentGuide.kind}`}
+                        style={{
+                          bottom: `${(grid.cellSizeMm * grid.baselineFromBottomRatio + zone.alignmentGuide.offsetMmAboveBaseline) / grid.cellSizeMm * 100}%`,
+                          left: '50%',
+                          width: `${alignmentGuides.markLengthMm / grid.cellSizeMm * 100}%`,
+                          transform: 'translateX(-50%)',
+                          borderTopColor: alignmentGuides.colorHex,
+                          borderTopWidth: `${alignmentGuides.thicknessPt * pointToPageWidthRatio}cqw`,
+                        }}
+                      />
+                    )}
+                  </div>
+                )
+              })}
             </div>
           </div>
           <div className="preview-footer">
-            <span><span className="footer-swatch" /> Writing zones with baseline guides</span>
+            <span><span className="footer-swatch" /> Dotted: height guides · blue: baseline</span>
             <span>PRINT AT 100%</span>
           </div>
         </div>

@@ -19,7 +19,7 @@ export function drawStencilCell(
   zone: StencilWritingZone,
   drawBorder = true,
 ) {
-  const { grid } = STENCIL_LAYOUT
+  const { grid, alignmentGuides } = STENCIL_LAYOUT
   const { cellRectPt, writingZoneRectPt } = zone
   const x = cellRectPt.xPt
   const width = cellRectPt.widthPt
@@ -49,6 +49,18 @@ export function drawStencilCell(
     color: colorFromHex(grid.baselineColorHex),
     thickness: grid.baselineThicknessPt,
   })
+
+  if (zone.alignmentGuide) {
+    const guideWidth = toPoints(alignmentGuides.markLengthMm)
+    const guideStartX = x + (width - guideWidth) / 2
+    page.drawLine({
+      start: { x: guideStartX, y: zone.alignmentGuide.yPt },
+      end: { x: guideStartX + guideWidth, y: zone.alignmentGuide.yPt },
+      color: colorFromHex(alignmentGuides.colorHex),
+      thickness: alignmentGuides.thicknessPt,
+      dashArray: [...alignmentGuides.dashArrayPt],
+    })
+  }
 
   if (zone.label) {
     const labelWidth = font.widthOfTextAtSize(zone.label, grid.labelSizePt)

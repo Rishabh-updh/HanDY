@@ -1,12 +1,27 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent as ReactDragEvent,
+} from 'react'
 import { loadAllStoredGlyphs } from './lib/glyphDatabase'
 import {
   renderPage,
   type HandwritingSettings,
+  type HandwritingContentBlock,
   type RealismEffect,
   type RealismSettings,
 } from './lib/renderHandwriting'
+import type { DocxImportResult } from './lib/importDocx'
 import type { ExtractedGlyph } from './lib/scanStencil'
+import { calibrateLocalGlyphs } from './lib/localGlyphCalibration'
+import {
+  APPROVED_LOCAL_STYLE_PROFILE,
+  APPROVED_SAMPLE_MEASUREMENTS,
+  APPROVED_SAMPLE_TEXT,
+  type LocalStyleProfile,
+} from './lib/localStyleProfile'
 import { STENCIL_LAYOUT } from './stencilLayout'
 import './WriterPage.css'
 
@@ -28,6 +43,7 @@ const DEFAULT_SETTINGS: HandwritingSettings = {
   gapJitterPct: 10,
   sizeScale: 1,
   inkColor: '#1a1f3a',
+  localStyleProfile: { ...APPROVED_LOCAL_STYLE_PROFILE },
   realism: {
     baselineDrift: { enabled: true, strength: 1 },
     lineSlant: { enabled: true, strength: 1 },
@@ -98,6 +114,34 @@ const realismPresets: Record<
 
 function messageFromError(error: unknown) {
   return error instanceof Error ? error.message : 'Could not render the handwriting preview.'
+}
+
+function handwrittenPdfFilename(fileName?: string) {
+  if (!fileName) return 'handy-handwriting-a4.pdf'
+  const baseName = fileName
+    .replace(/\.docx$/iu, '')
+    .replace(/[<>:"/\\|?*]/gu, '-')
+    .split('')
+    .map((character) => (character.charCodeAt(0) < 32 ? '-' : character))
+    .join('')
+    .trim()
+  return `${baseName || 'handy-document'}-handwritten.pdf`
+}
+
+type DocumentOrderEntry =
+  | { kind: 'text'; id: string }
+  | { kind: 'diagram'; id: string }
+
+type DiagramBlock = {
+  id: string
+  fileName: string
+  blob: Blob
+  aspectRatio: number
+  widthMm: number
+}
+
+function splitDocumentText(text: string) {
+  return text.replace(/\r\n?/gu, '\n').split(/\n\n/u)
 }
 
 function RangeControl({
@@ -192,6 +236,7 @@ function PageCanvas({ source }: { source: HTMLCanvasElement }) {
 
 function WriterPage() {
   const [text, setText] = useState(DEFAULT_TEXT)
+  const [calibrationMessage, setCalibrationMessage] = useState('')
   const [settings, setSettings] = useState(DEFAULT_SETTINGS)
   const [activePreset, setActivePreset] = useState<RealismPreset>('Normal')
   const [seed, setSeed] = useState(271828)
@@ -205,6 +250,52 @@ function WriterPage() {
   const [renderedPages, setRenderedPages] = useState<HTMLCanvasElement[]>([])
   const [missingCharacters, setMissingCharacters] = useState<string[]>([])
   const [requestedPage, setRequestedPage] = useState(0)
+  const [importedDocument, setImportedDocument] =
+    useState<(DocxImportResult & { fileName: string }) | null>(null)
+  const [docxError, setDocxError] = useState('')
+  const [isImportingDocx, setIsImportingDocx] = useState(false)
+  const [isDraggingDocx, setIsDraggingDocx] = useState(false)
+  const [diagrams, setDiagrams] = useState<DiagramBlock[]>([])
+  const [isAddingDiagram, setIsAddingDiagram] = useState(false)
+  const [documentOrder, setDocumentOrder] = useState<DocumentOrderEntry[]>([
+    { kind: 'text', id: 'text-0' },
+  ])
+  const [diagramInsertAt, setDiagramInsertAt] = useState(1)
+  const [diagramError, setDiagramError] = useState('')
+  const [exportProgress, setExportProgress] = useState<{
+    currentPage: number
+    totalPages: number
+    message: string
+  } | null>(null)
+  const docxInputRef = useRef<HTMLInputElement>(null)
+  const diagramInputRef = useRef<HTMLInputElement>(null)
+  const nextTextBlockId = useRef(1)
+
+  const textBlocks = useMemo(() => splitDocumentText(text), [text])
+  const renderContent = useMemo<string | HandwritingContentBlock[]>(() => {
+    if (diagrams.length === 0) return text
+
+    let textBlockIndex = 0
+    const blocks: HandwritingContentBlock[] = []
+    for (const entry of documentOrder) {
+      if (entry.kind === 'text') {
+        const blockText = textBlocks[textBlockIndex] ?? ''
+        textBlockIndex += 1
+        blocks.push({ kind: 'text', text: blockText })
+        continue
+      }
+
+      const diagram = diagrams.find((item) => item.id === entry.id)
+      if (diagram) {
+        blocks.push({
+          kind: 'image',
+          blob: diagram.blob,
+          widthMm: diagram.widthMm,
+        })
+      }
+    }
+    return blocks
+  }, [diagrams, documentOrder, text, textBlocks])
 
   useEffect(() => {
     let active = true
@@ -230,7 +321,7 @@ function WriterPage() {
     let active = true
     const timer = window.setTimeout(() => {
       setIsRendering(true)
-      void renderPage(text, settings, glyphs, seed)
+      void renderPage(renderContent, settings, glyphs, seed)
         .then((result) => {
           if (!active) return
           setRenderedPages(result.pages)
@@ -249,12 +340,22 @@ function WriterPage() {
       active = false
       window.clearTimeout(timer)
     }
-  }, [text, settings, glyphs, seed, glyphsLoaded, glyphLoadError])
+  }, [renderContent, settings, glyphs, seed, glyphsLoaded, glyphLoadError])
 
   const usableGlyphCount = useMemo(
     () => glyphs.filter((glyph) => !glyph.missing).length,
     [glyphs],
   )
+  const missingCharacterCounts = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const character of Array.from(text)) {
+      counts.set(character, (counts.get(character) ?? 0) + 1)
+    }
+    return missingCharacters.map((character) => ({
+      character,
+      count: counts.get(character) ?? 0,
+    }))
+  }, [missingCharacters, text])
   const pageIndex = Math.min(requestedPage, Math.max(0, renderedPages.length - 1))
   const visiblePage = renderedPages[pageIndex]
 
@@ -288,6 +389,143 @@ function WriterPage() {
     }))
   }
 
+  function updateLocalStyleProfile<Key extends keyof LocalStyleProfile>(
+    key: Key,
+    value: LocalStyleProfile[Key],
+  ) {
+    setSettings((current) => ({
+      ...current,
+      localStyleProfile: {
+        ...current.localStyleProfile,
+        [key]: value,
+      },
+    }))
+  }
+
+  function replaceDocumentText(value: string) {
+    setText(value)
+    const textCount = splitDocumentText(value).length
+    const existingTextEntries = documentOrder.filter(
+      (entry): entry is Extract<DocumentOrderEntry, { kind: 'text' }> =>
+        entry.kind === 'text',
+    )
+    const nextTextEntries = existingTextEntries.slice(0, textCount)
+    while (nextTextEntries.length < textCount) {
+      nextTextEntries.push({
+        kind: 'text',
+        id: `text-${nextTextBlockId.current++}`,
+      })
+    }
+
+    let textIndex = 0
+    const nextOrder = documentOrder.flatMap<DocumentOrderEntry>((entry) => {
+      if (entry.kind === 'diagram') return [entry]
+      const replacement = nextTextEntries[textIndex]
+      textIndex += 1
+      return replacement ? [replacement] : []
+    })
+    nextOrder.push(...nextTextEntries.slice(textIndex))
+    setDocumentOrder(nextOrder)
+    setDiagramInsertAt((position) => Math.min(position, nextOrder.length))
+  }
+
+  function replaceDocumentFromImport(value: string) {
+    setText(value)
+    const count = splitDocumentText(value).length
+    const textEntries = Array.from({ length: count }, () => ({
+      kind: 'text' as const,
+      id: `text-${nextTextBlockId.current++}`,
+    }))
+    setDiagrams([])
+    setDocumentOrder(textEntries)
+    setDiagramInsertAt(textEntries.length)
+    setDiagramError('')
+  }
+
+  async function addDiagramFile(file: File) {
+    setDiagramError('')
+    const extension = file.name.toLowerCase().split('.').pop()
+    const allowedTypes = new Set(['image/png', 'image/jpeg', 'image/webp'])
+    if (
+      !allowedTypes.has(file.type) &&
+      !['png', 'jpg', 'jpeg', 'webp'].includes(extension ?? '')
+    ) {
+      setDiagramError('Choose a PNG, JPEG, or WebP image.')
+      return
+    }
+
+    setIsAddingDiagram(true)
+    try {
+      const bitmap = await createImageBitmap(file)
+      const aspectRatio = bitmap.width / bitmap.height
+      bitmap.close()
+      if (!Number.isFinite(aspectRatio) || aspectRatio <= 0) {
+        throw new Error('The image has invalid dimensions.')
+      }
+
+      const diagram: DiagramBlock = {
+        id: crypto.randomUUID(),
+        fileName: file.name,
+        blob: file,
+        aspectRatio,
+        widthMm: 100,
+      }
+      const insertionIndex = Math.max(
+        0,
+        Math.min(diagramInsertAt, documentOrder.length),
+      )
+      setDiagrams((current) => [...current, diagram])
+      setDocumentOrder((current) => [
+        ...current.slice(0, insertionIndex),
+        { kind: 'diagram', id: diagram.id },
+        ...current.slice(insertionIndex),
+      ])
+      setDiagramInsertAt(insertionIndex + 1)
+      setRequestedPage(0)
+    } catch (error) {
+      setDiagramError(
+        error instanceof Error
+          ? error.message
+          : 'Could not read the uploaded diagram.',
+      )
+    } finally {
+      setIsAddingDiagram(false)
+    }
+  }
+
+  function moveDiagram(id: string, direction: -1 | 1) {
+    setDocumentOrder((current) => {
+      const index = current.findIndex(
+        (entry) => entry.kind === 'diagram' && entry.id === id,
+      )
+      const nextIndex = index + direction
+      if (index < 0 || nextIndex < 0 || nextIndex >= current.length) return current
+      const reordered = [...current]
+      const currentEntry = reordered[index]
+      const nextEntry = reordered[nextIndex]
+      if (!currentEntry || !nextEntry) return current
+      reordered[index] = nextEntry
+      reordered[nextIndex] = currentEntry
+      return reordered
+    })
+  }
+
+  function removeDiagram(id: string) {
+    setDiagrams((current) => current.filter((diagram) => diagram.id !== id))
+    setDocumentOrder((current) =>
+      current.filter((entry) => !(entry.kind === 'diagram' && entry.id === id)),
+    )
+    setDiagramInsertAt((position) => Math.min(position, documentOrder.length - 1))
+  }
+
+  function updateDiagramWidth(id: string, widthMm: number) {
+    setDiagrams((current) =>
+      current.map((diagram) =>
+        diagram.id === id ? { ...diagram, widthMm } : diagram,
+      ),
+    )
+  }
+
   function applyPreset(preset: RealismPreset) {
     const config = realismPresets[preset]
     setActivePreset(preset)
@@ -312,13 +550,66 @@ function WriterPage() {
     setSeed(randomSeed[0] ?? Date.now())
   }
 
+  async function importWordFile(file: File) {
+    setDocxError('')
+    if (!file.name.toLowerCase().endsWith('.docx')) {
+      setDocxError('HanDY currently supports Microsoft Word .docx files only.')
+      return
+    }
+
+    setIsImportingDocx(true)
+    try {
+      const { importDocx } = await import('./lib/importDocx')
+      const result = await importDocx(file)
+      if (result.blocks.length === 0) {
+        throw new Error(
+          'No readable headings, paragraphs, or list items were found. Images, tables, equations, and other unsupported content are not imported.',
+        )
+      }
+
+      setImportedDocument({ ...result, fileName: file.name })
+      replaceDocumentFromImport(result.text)
+      setRequestedPage(0)
+    } catch (error) {
+      setDocxError(
+        error instanceof Error
+          ? error.message
+          : 'Could not import this Word document.',
+      )
+    } finally {
+      setIsImportingDocx(false)
+    }
+  }
+
+  function handleDocxDrop(event: ReactDragEvent<HTMLDivElement>) {
+    event.preventDefault()
+    setIsDraggingDocx(false)
+    const files = Array.from(event.dataTransfer.files)
+    if (files.length > 1) {
+      setDocxError('Import one .docx file at a time.')
+      return
+    }
+    const file = files[0]
+    if (file) void importWordFile(file)
+  }
+
   async function downloadPreviewPdf() {
     setIsExporting(true)
     setExportError('')
+    setExportProgress({
+      currentPage: 0,
+      totalPages: renderedPages.length,
+      message: 'Preparing PDF…',
+    })
     try {
       const { PDFDocument } = await import('pdf-lib')
       const pdf = await PDFDocument.create()
-      for (const canvas of renderedPages) {
+      for (const [index, canvas] of renderedPages.entries()) {
+        setExportProgress({
+          currentPage: index,
+          totalPages: renderedPages.length,
+          message: `Encoding page ${index + 1} of ${renderedPages.length}…`,
+        })
         const pngBlob = await new Promise<Blob>((resolve, reject) => {
           canvas.toBlob((blob) => {
             if (blob) resolve(blob)
@@ -336,8 +627,18 @@ function WriterPage() {
           width: page.getWidth(),
           height: page.getHeight(),
         })
+        setExportProgress({
+          currentPage: index + 1,
+          totalPages: renderedPages.length,
+          message: `Added page ${index + 1} of ${renderedPages.length}.`,
+        })
       }
 
+      setExportProgress({
+        currentPage: renderedPages.length,
+        totalPages: renderedPages.length,
+        message: 'Saving PDF…',
+      })
       const pdfBytes = await pdf.save()
       const pdfBlob = new Blob([new Uint8Array(pdfBytes).buffer], {
         type: 'application/pdf',
@@ -345,7 +646,7 @@ function WriterPage() {
       const downloadUrl = URL.createObjectURL(pdfBlob)
       const downloadLink = document.createElement('a')
       downloadLink.href = downloadUrl
-      downloadLink.download = 'handy-handwriting-a4.pdf'
+      downloadLink.download = handwrittenPdfFilename(importedDocument?.fileName)
       document.body.append(downloadLink)
       downloadLink.click()
       downloadLink.remove()
@@ -358,6 +659,7 @@ function WriterPage() {
       )
     } finally {
       setIsExporting(false)
+      setExportProgress(null)
     }
   }
 
@@ -368,7 +670,7 @@ function WriterPage() {
           <p className="eyebrow"><span className="eyebrow-dot" /> PHASE 03 · TEXT TO HANDWRITING</p>
           <h1>Make it sound<br />like you.</h1>
           <p className="writer-intro">
-            Type a note and see it rendered with the letters you captured.
+            Type a note or import a Word document, then see it rendered with the letters you captured.
           </p>
         </div>
         <div className="writer-library-status">
@@ -379,14 +681,205 @@ function WriterPage() {
 
       <div className="writer-layout">
         <aside className="writer-controls">
+          <div
+            className={`docx-dropzone ${isDraggingDocx ? 'is-dragging' : ''}`}
+            onDragEnter={(event) => {
+              event.preventDefault()
+              setIsDraggingDocx(true)
+            }}
+            onDragOver={(event) => {
+              event.preventDefault()
+              event.dataTransfer.dropEffect = 'copy'
+            }}
+            onDragLeave={(event) => {
+              event.preventDefault()
+              setIsDraggingDocx(false)
+            }}
+            onDrop={handleDocxDrop}
+          >
+            <div>
+              <strong>Import a Word document</strong>
+              <span>Choose or drop a .docx file</span>
+            </div>
+            <button
+              className="docx-import-button"
+              type="button"
+              onClick={() => docxInputRef.current?.click()}
+              disabled={isImportingDocx || isAddingDiagram || isExporting}
+            >
+              {isImportingDocx ? 'Importing…' : 'Choose .docx'}
+            </button>
+            <input
+              ref={docxInputRef}
+              className="docx-file-input"
+              type="file"
+              accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+              aria-label="Choose a Microsoft Word .docx file"
+              disabled={isImportingDocx || isAddingDiagram || isExporting}
+              onChange={(event) => {
+                const file = event.currentTarget.files?.[0]
+                if (file) void importWordFile(file)
+                event.currentTarget.value = ''
+              }}
+            />
+          </div>
+          {isImportingDocx && (
+            <p className="docx-import-status" role="status">
+              Reading Word document…
+            </p>
+          )}
+          {docxError && <p className="writer-error" role="alert">{docxError}</p>}
+          {importedDocument && (
+            <div className="docx-import-summary">
+              <strong>{importedDocument.fileName}</strong>
+              <span>{importedDocument.blocks.length} text blocks imported</span>
+              <p>
+                <strong>Not converted:</strong>{' '}
+                {importedDocument.unsupported.images} images,{' '}
+                {importedDocument.unsupported.tables} tables,{' '}
+                {importedDocument.unsupported.equations} equations, and{' '}
+                {importedDocument.unsupported.otherElements} other unsupported elements.
+                {' '}Only headings, paragraphs, and list items are imported.
+              </p>
+              {importedDocument.unsupported.messages.length > 0 && (
+                <ul>
+                  {importedDocument.unsupported.messages.map((message, index) => (
+                    <li key={`${index}-${message}`}>{message}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
           <label className="writer-text-label" htmlFor="handwriting-text">Your text</label>
           <textarea
             id="handwriting-text"
             value={text}
-            onChange={(event) => setText(event.currentTarget.value)}
+            onChange={(event) => replaceDocumentText(event.currentTarget.value)}
             rows={6}
             spellCheck={false}
           />
+
+          <fieldset className="writer-fieldset diagram-fieldset">
+            <legend>Document diagrams</legend>
+            <label className="diagram-insert-position">
+              <span>Insert at</span>
+              <select
+                value={Math.min(diagramInsertAt, documentOrder.length)}
+                disabled={isAddingDiagram || isExporting}
+                onChange={(event) =>
+                  setDiagramInsertAt(Number(event.currentTarget.value))
+                }
+              >
+                <option value={0}>Beginning of document</option>
+                {documentOrder.map((entry, index) => {
+                  if (entry.kind === 'diagram') {
+                    const diagram = diagrams.find((item) => item.id === entry.id)
+                    return (
+                      <option key={`${entry.id}-position`} value={index + 1}>
+                        After diagram: {diagram?.fileName ?? 'uploaded image'}
+                      </option>
+                    )
+                  }
+                  const textIndex = documentOrder
+                    .slice(0, index + 1)
+                    .filter((item) => item.kind === 'text').length - 1
+                  const excerpt = (textBlocks[textIndex] ?? '')
+                    .replace(/\s+/gu, ' ')
+                    .slice(0, 38)
+                  return (
+                    <option key={`${entry.id}-position`} value={index + 1}>
+                      After text block {textIndex + 1}
+                      {excerpt ? `: ${excerpt}` : ''}
+                    </option>
+                  )
+                })}
+              </select>
+            </label>
+            <button
+              className="diagram-upload-button"
+              type="button"
+              onClick={() => diagramInputRef.current?.click()}
+              disabled={isAddingDiagram || isImportingDocx || isExporting}
+            >
+              {isAddingDiagram ? 'Adding diagram…' : 'Upload diagram'}
+            </button>
+            <input
+              ref={diagramInputRef}
+              className="docx-file-input"
+              type="file"
+              accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
+              aria-label="Upload a PNG, JPEG, or WebP diagram"
+              disabled={isAddingDiagram || isImportingDocx || isExporting}
+              onChange={(event) => {
+                const file = event.currentTarget.files?.[0]
+                if (file) void addDiagramFile(file)
+                event.currentTarget.value = ''
+              }}
+            />
+            {diagramError && (
+              <p className="writer-error" role="alert">{diagramError}</p>
+            )}
+            {documentOrder.flatMap((entry, index) => {
+              if (entry.kind !== 'diagram') return []
+              const diagram = diagrams.find((item) => item.id === entry.id)
+              if (!diagram) return []
+              return [
+                <div className="diagram-block-control" key={diagram.id}>
+                  <div className="diagram-block-heading">
+                    <span title={diagram.fileName}>{diagram.fileName}</span>
+                    <div>
+                      <button
+                        type="button"
+                        aria-label={`Move ${diagram.fileName} up`}
+                        disabled={index === 0 || isExporting}
+                        onClick={() => moveDiagram(diagram.id, -1)}
+                      >
+                        ↑
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Move ${diagram.fileName} down`}
+                        disabled={index === documentOrder.length - 1 || isExporting}
+                        onClick={() => moveDiagram(diagram.id, 1)}
+                      >
+                        ↓
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Remove ${diagram.fileName}`}
+                        disabled={isExporting}
+                        onClick={() => removeDiagram(diagram.id)}
+                      >
+                        ×
+                      </button>
+                    </div>
+                  </div>
+                  <label className="diagram-width-control">
+                    <span>Displayed width</span>
+                    <input
+                      type="range"
+                      min="20"
+                      max="180"
+                      step="5"
+                      value={diagram.widthMm}
+                      aria-label={`Displayed width for ${diagram.fileName}`}
+                      disabled={isExporting}
+                      onChange={(event) =>
+                        updateDiagramWidth(
+                          diagram.id,
+                          Number(event.currentTarget.value),
+                        )
+                      }
+                    />
+                    <output>{diagram.widthMm} mm</output>
+                  </label>
+                  <span className="diagram-aspect-note">
+                    Aspect ratio preserved · {diagram.aspectRatio.toFixed(2)}:1
+                  </span>
+                </div>,
+              ]
+            })}
+          </fieldset>
 
           <div className="writer-control-grid">
             <label className="writer-select-control">
@@ -596,6 +1089,147 @@ function WriterPage() {
             </label>
           </fieldset>
 
+          <fieldset className="writer-fieldset local-style-fieldset">
+            <legend>Local sample profile</legend>
+            <label className="writer-toggle">
+              <input
+                type="checkbox"
+                checked={settings.localStyleProfile.enabled}
+                onChange={(event) =>
+                  updateLocalStyleProfile('enabled', event.currentTarget.checked)
+                }
+              />
+              <span>Use approved handwriting measurements</span>
+            </label>
+            <p className="local-style-note">
+              Heuristic profile from 3 lines: about{' '}
+              {APPROVED_SAMPLE_MEASUREMENTS.slantDeg.toFixed(1)}° right slant,
+              {' '}{APPROVED_SAMPLE_MEASUREMENTS.averageInkBandHeightPx}px ink
+              height, {Math.round(APPROVED_SAMPLE_MEASUREMENTS.strokeWidthRatio * 100)}%
+              stroke-to-height, and{' '}
+              {APPROVED_SAMPLE_MEASUREMENTS.wordGapToCharacterAdvance.toFixed(1)}×
+              word gaps. Your adjustable lowercase height target is {(
+                settings.lineSpacingMm *
+                settings.localStyleProfile.lowercaseHeightRatio
+              ).toFixed(1)} mm at the current {settings.lineSpacingMm} mm line
+              spacing. Tall and descending glyphs can cap the rendered size to
+              preserve room inside each line.
+            </p>
+            {settings.localStyleProfile.enabled && (
+              <>
+                <button
+                  className="sample-lines-button"
+                  type="button"
+                  disabled={glyphs.length === 0}
+                  onClick={() => {
+                    setCalibrationMessage('')
+                    void calibrateLocalGlyphs(glyphs)
+                      .then(({ slantDeg, glyphsMeasured }) => {
+                        updateLocalStyleProfile('slantDeg', slantDeg)
+                        setCalibrationMessage(
+                          `Updated slant from ${glyphsMeasured} saved lowercase glyphs. This runs on this device.`,
+                        )
+                      })
+                      .catch((error: unknown) => {
+                        setCalibrationMessage(
+                          error instanceof Error
+                            ? error.message
+                            : 'Could not calibrate from the saved scans.',
+                        )
+                      })
+                  }}
+                >
+                  Calibrate from saved lowercase scans
+                </button>
+                {calibrationMessage && (
+                  <p className="local-style-note" role="status">
+                    {calibrationMessage}
+                  </p>
+                )}
+                <div className="writer-style-profile-grid">
+                  <RangeControl
+                    label="Lowercase height"
+                    value={settings.localStyleProfile.lowercaseHeightRatio * 100}
+                    min={30}
+                    max={55}
+                    step={1}
+                    suffix={`% · ${(settings.lineSpacingMm * settings.localStyleProfile.lowercaseHeightRatio).toFixed(1)} mm`}
+                    onChange={(value) =>
+                      updateLocalStyleProfile('lowercaseHeightRatio', value / 100)
+                    }
+                  />
+                  <RangeControl
+                    label="Right slant"
+                    value={settings.localStyleProfile.slantDeg}
+                    min={0}
+                    max={12}
+                    step={0.1}
+                    suffix="°"
+                    onChange={(value) =>
+                      updateLocalStyleProfile('slantDeg', value)
+                    }
+                  />
+                  <RangeControl
+                    label="Word spacing"
+                    value={settings.localStyleProfile.wordSpacingMultiplier}
+                    min={0.5}
+                    max={1.5}
+                    step={0.01}
+                    suffix="×"
+                    onChange={(value) =>
+                      updateLocalStyleProfile('wordSpacingMultiplier', value)
+                    }
+                  />
+                  <RangeControl
+                    label="Baseline variation"
+                    value={settings.localStyleProfile.baselineDriftRatio * 100}
+                    min={0}
+                    max={10}
+                    step={0.1}
+                    suffix="% of letter height"
+                    onChange={(value) =>
+                      updateLocalStyleProfile('baselineDriftRatio', value / 100)
+                    }
+                  />
+                  <RangeControl
+                    label="Size variation"
+                    value={settings.localStyleProfile.wordSizeVariationPct}
+                    min={0}
+                    max={10}
+                    step={0.1}
+                    suffix="%"
+                    onChange={(value) =>
+                      updateLocalStyleProfile('wordSizeVariationPct', value)
+                    }
+                  />
+                  <RangeControl
+                    label="Ink spread"
+                    value={settings.localStyleProfile.inkSpreadRatio * 100}
+                    min={0}
+                    max={4}
+                    step={0.1}
+                    suffix="% of letter height"
+                    onChange={(value) =>
+                      updateLocalStyleProfile('inkSpreadRatio', value / 100)
+                    }
+                  />
+                </div>
+                <button
+                  className="sample-lines-button"
+                  type="button"
+                  onClick={() => {
+                    setImportedDocument(null)
+                    updateLocalStyleProfile('enabled', true)
+                    replaceDocumentText(APPROVED_SAMPLE_TEXT)
+                    setRequestedPage(0)
+                  }}
+                >
+                  Preview the three approved lines
+                </button>
+              </>
+            )}
+          </fieldset>
+
           <fieldset className="writer-fieldset">
             <legend>Spacing</legend>
             <div className="writer-toggle-grid">
@@ -697,9 +1331,19 @@ function WriterPage() {
                 className="export-preview-button"
                 type="button"
                 onClick={() => void downloadPreviewPdf()}
-                disabled={isExporting || isRendering || renderedPages.length === 0}
+                disabled={
+                  isExporting ||
+                  isAddingDiagram ||
+                  isImportingDocx ||
+                  isRendering ||
+                  renderedPages.length === 0
+                }
               >
-                {isExporting ? 'Preparing PDF…' : 'Download PDF'}
+                {isExporting
+                  ? 'Exporting…'
+                  : importedDocument
+                    ? 'Export PDF'
+                    : 'Download PDF'}
               </button>
               <div className="writer-page-navigation">
                 <button
@@ -724,6 +1368,15 @@ function WriterPage() {
               </div>
             </div>
           </div>
+          {isExporting && exportProgress && (
+            <div className="writer-export-progress" role="status">
+              <progress
+                value={exportProgress.currentPage}
+                max={Math.max(exportProgress.totalPages, 1)}
+              />
+              <span>{exportProgress.message}</span>
+            </div>
+          )}
           {exportError && <p className="writer-error" role="alert">{exportError}</p>}
 
           {glyphLoadError ? (
@@ -740,11 +1393,11 @@ function WriterPage() {
             </div>
           )}
 
-          {missingCharacters.length > 0 && (
+          {missingCharacterCounts.length > 0 && (
             <p className="missing-characters">
               <strong>Missing characters:</strong>{' '}
-              {missingCharacters.map((character) => (
-                <code key={character}>{character}</code>
+              {missingCharacterCounts.map(({ character, count }) => (
+                <code key={character}>{character} × {count}</code>
               ))}
             </p>
           )}

@@ -280,17 +280,67 @@ function ScannerPage() {
     }
   }, [])
 
+  const sheet0Prepared = sheets[0]?.prepared
+  const sheet0Source = sheets[0]?.source
+  const sheet0FileName = sheets[0]?.fileName
+  const sheet1Prepared = sheets[1]?.prepared
+  const sheet1Source = sheets[1]?.source
+  const sheet1FileName = sheets[1]?.fileName
+  const sheet2Prepared = sheets[2]?.prepared
+  const sheet2Source = sheets[2]?.source
+  const sheet2FileName = sheets[2]?.fileName
+  const sheet3Prepared = sheets[3]?.prepared
+  const sheet3Source = sheets[3]?.source
+  const sheet3FileName = sheets[3]?.fileName
   const extractionTargets = useMemo(() => {
-    return sheets.flatMap((sheet) =>
-      sheet.prepared
-        ? [{
-            prepared: sheet.prepared,
-            source: sheet.source,
-            fileName: sheet.fileName,
-          }]
-        : [],
-    )
-  }, [sheets])
+    const targets: {
+      prepared: PreparedPage
+      source?: Blob
+      fileName?: string
+    }[] = []
+    if (sheet0Prepared) {
+      targets.push({
+        prepared: sheet0Prepared,
+        source: sheet0Source,
+        fileName: sheet0FileName,
+      })
+    }
+    if (sheet1Prepared) {
+      targets.push({
+        prepared: sheet1Prepared,
+        source: sheet1Source,
+        fileName: sheet1FileName,
+      })
+    }
+    if (sheet2Prepared) {
+      targets.push({
+        prepared: sheet2Prepared,
+        source: sheet2Source,
+        fileName: sheet2FileName,
+      })
+    }
+    if (sheet3Prepared) {
+      targets.push({
+        prepared: sheet3Prepared,
+        source: sheet3Source,
+        fileName: sheet3FileName,
+      })
+    }
+    return targets
+  }, [
+    sheet0Prepared,
+    sheet0Source,
+    sheet0FileName,
+    sheet1Prepared,
+    sheet1Source,
+    sheet1FileName,
+    sheet2Prepared,
+    sheet2Source,
+    sheet2FileName,
+    sheet3Prepared,
+    sheet3Source,
+    sheet3FileName,
+  ])
 
   useEffect(() => {
     const targets = extractionTargets

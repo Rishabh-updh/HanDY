@@ -71,6 +71,115 @@
   font-weight: 600;
 }
 
+.docx-dropzone {
+  position: relative;
+  min-height: 60px;
+  margin-bottom: 15px;
+  padding: 10px 11px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 9px;
+  border: 1px dashed #d9d9df;
+  border-radius: 8px;
+  background: #fff;
+  transition: background 150ms ease, border-color 150ms ease;
+}
+
+.docx-dropzone.is-dragging {
+  border-color: #70917a;
+  background: #f5faf6;
+}
+
+.docx-dropzone > div {
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.docx-dropzone strong {
+  color: #49494f;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.docx-dropzone span {
+  color: #88888e;
+  font-size: 9px;
+}
+
+.docx-import-button {
+  min-height: 29px;
+  padding: 0 8px;
+  flex: 0 0 auto;
+  border: 1px solid #e1e1e6;
+  border-radius: 6px;
+  background: #fff;
+  color: #55555c;
+  font: inherit;
+  font-size: 9px;
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.docx-import-button:disabled {
+  cursor: wait;
+  opacity: 0.6;
+}
+
+.docx-import-button:focus-visible {
+  outline: 3px solid #9db8a666;
+  outline-offset: 2px;
+}
+
+.docx-file-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  clip-path: inset(50%);
+}
+
+.docx-import-status {
+  margin: -8px 0 10px;
+  color: #607e68;
+  font-size: 9px;
+}
+
+.docx-import-summary {
+  margin: -4px 0 14px;
+  padding: 9px 10px;
+  display: grid;
+  gap: 5px;
+  border: 1px solid #e5e8e5;
+  border-radius: 7px;
+  background: #fdfefd;
+  color: #74747a;
+  font-size: 9px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.docx-import-summary > strong {
+  color: #4b4b51;
+  font-size: 10px;
+}
+
+.docx-import-summary p {
+  margin: 2px 0 0;
+}
+
+.docx-import-summary p strong {
+  color: #55555b;
+}
+
+.docx-import-summary ul {
+  margin: 0;
+  padding-left: 15px;
+}
+
 .writer-controls textarea {
   width: 100%;
   min-height: 116px;
@@ -146,6 +255,38 @@
   cursor: pointer;
 }
 
+.local-style-note {
+  margin: 8px 0 10px;
+  color: #77777e;
+  font-size: 9px;
+  line-height: 1.55;
+}
+
+.writer-style-profile-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 14px;
+}
+
+.sample-lines-button {
+  min-height: 29px;
+  margin-top: 12px;
+  padding: 0 9px;
+  border: 1px solid #e1e1e6;
+  border-radius: 6px;
+  background: #fff;
+  color: #55555c;
+  font: inherit;
+  font-size: 9px;
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.sample-lines-button:focus-visible {
+  outline: 3px solid #9db8a666;
+  outline-offset: 2px;
+}
+
 .writer-fieldset {
   min-width: 0;
   margin: 17px 0 0;
@@ -159,6 +300,139 @@
   color: #66666d;
   font-size: 10px;
   font-weight: 600;
+}
+
+.diagram-fieldset {
+  display: grid;
+  gap: 10px;
+}
+
+.diagram-insert-position {
+  display: grid;
+  gap: 6px;
+  color: #5a5a60;
+  font-size: 10px;
+}
+
+.diagram-insert-position select {
+  width: 100%;
+  min-width: 0;
+  height: 31px;
+  padding: 0 8px;
+  border: 1px solid #e1e1e6;
+  border-radius: 6px;
+  outline: none;
+  background: #fff;
+  color: #44444a;
+  font: inherit;
+  font-size: 10px;
+  text-overflow: ellipsis;
+}
+
+.diagram-upload-button {
+  min-height: 31px;
+  padding: 0 10px;
+  justify-self: start;
+  border: 1px solid #dfe4df;
+  border-radius: 6px;
+  background: #f7faf7;
+  color: #506554;
+  font: inherit;
+  font-size: 10px;
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.diagram-upload-button:disabled {
+  cursor: wait;
+  opacity: 0.6;
+}
+
+.diagram-upload-button:focus-visible,
+.diagram-block-heading button:focus-visible {
+  outline: 3px solid #9db8a666;
+  outline-offset: 2px;
+}
+
+.diagram-block-control {
+  padding: 9px;
+  display: grid;
+  gap: 8px;
+  border: 1px solid #e6e8e6;
+  border-radius: 7px;
+  background: #fff;
+}
+
+.diagram-block-heading {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 7px;
+}
+
+.diagram-block-heading > span {
+  min-width: 0;
+  overflow: hidden;
+  color: #57575d;
+  font-size: 9px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.diagram-block-heading > div {
+  display: flex;
+  gap: 4px;
+}
+
+.diagram-block-heading button {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid #e8e8ec;
+  border-radius: 5px;
+  background: #fff;
+  color: #696970;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.diagram-block-heading button:last-child {
+  color: #a45b54;
+}
+
+.diagram-block-heading button:disabled {
+  color: #c6c6cb;
+  cursor: default;
+}
+
+.diagram-width-control {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 6px 10px;
+  color: #6b6b72;
+  font-size: 9px;
+}
+
+.diagram-width-control input {
+  width: 100%;
+  grid-column: 1 / -1;
+  margin: 0;
+  accent-color: #607e68;
+}
+
+.diagram-width-control output {
+  grid-column: 2;
+  grid-row: 1;
+  color: #7d7d84;
+  font-variant-numeric: tabular-nums;
+}
+
+.diagram-aspect-note {
+  color: #929299;
+  font-size: 8px;
 }
 
 .writer-margin-grid {
@@ -428,6 +702,22 @@
 .realism-preset-row button:focus-visible {
   outline: 3px solid #9db8a666;
   outline-offset: 2px;
+}
+
+.writer-export-progress {
+  margin: -5px 0 13px;
+  display: grid;
+  grid-template-columns: minmax(70px, 0.35fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 9px;
+  color: #707077;
+  font-size: 9px;
+}
+
+.writer-export-progress progress {
+  width: 100%;
+  height: 5px;
+  accent-color: #607e68;
 }
 
 .writer-page-navigation button {

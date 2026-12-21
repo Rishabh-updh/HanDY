@@ -1,4 +1,5 @@
 import { STENCIL_LAYOUT } from '../stencilLayout'
+import { type LocalStyleProfile } from './localStyleProfile'
 import type { ExtractedGlyph } from './scanStencil'
 import { PIXELS_PER_MM } from './stencilCoordinates'
 
@@ -40,6 +41,7 @@ export type HandwritingSettings = {
   gapJitterPct: number
   sizeScale: number
   inkColor: string
+  localStyleProfile: LocalStyleProfile
   realism: RealismSettings
 }
 
@@ -47,6 +49,10 @@ export type HandwritingRender = {
   pages: HTMLCanvasElement[]
   missingCharacters: string[]
 }
+
+export type HandwritingContentBlock =
+  | { kind: 'text'; text: string }
+  | { kind: 'image'; blob: Blob; widthMm: number }
 
 type EdgeRow = {
   topMm: number
@@ -108,9 +114,39 @@ type TintedGlyph = {
   paddingPx: number
 }
 
+type FlowItem =
+  | { kind: 'line'; line: TextLine }
+  | { kind: 'image'; bitmap: ImageBitmap; widthMm: number; heightMm: number }
+
+type PositionedFlowItem =
+  | { kind: 'line'; line: TextLine; baselineY: number }
+  | {
+      kind: 'image'
+      bitmap: ImageBitmap
+      xMm: number
+      topMm: number
+      widthMm: number
+      heightMm: number
+    }
+
 const edgeProfileCache = new WeakMap<Blob, Promise<EdgeProfile>>()
+const diagramBitmapCache = new WeakMap<Blob, Promise<ImageBitmap>>()
 const PUNCTUATION = /^[.,;:!?]+$/u
 const ENDS_WITH_PUNCTUATION = /[.,;:!?]+$/u
+
+function getDiagramBitmap(blob: Blob) {
+  const cached = diagramBitmapCache.get(blob)
+  if (cached) return cached
+
+  const bitmapPromise = createImageBitmap(blob).catch((error: unknown) => {
+    diagramBitmapCache.delete(blob)
+    const detail =
+      error instanceof Error ? error.message : 'The image could not be decoded.'
+    throw new Error(`Could not render the uploaded diagram. ${detail}`)
+  })
+  diagramBitmapCache.set(blob, bitmapPromise)
+  return bitmapPromise
+}
 
 function mulberry32(seed: number) {
   let state = seed >>> 0
@@ -139,6 +175,11 @@ function validateSettings(settings: HandwritingSettings) {
     settings.sizeJitterPct,
     settings.gapJitterPct,
     settings.sizeScale,
+    settings.localStyleProfile.slantDeg,
+    settings.localStyleProfile.wordSpacingMultiplier,
+    settings.localStyleProfile.baselineDriftRatio,
+    settings.localStyleProfile.wordSizeVariationPct,
+    settings.localStyleProfile.inkSpreadRatio,
     marginsMm.left,
     marginsMm.right,
     marginsMm.top,
@@ -160,6 +201,18 @@ function validateSettings(settings: HandwritingSettings) {
     settings.sizeJitterPct >= 100 ||
     settings.gapJitterPct < 0 ||
     settings.gapJitterPct >= 100 ||
+    settings.localStyleProfile.slantDeg < 0 ||
+    settings.localStyleProfile.slantDeg > 12 ||
+    settings.localStyleProfile.wordSpacingMultiplier < 0.5 ||
+    settings.localStyleProfile.wordSpacingMultiplier > 2 ||
+    settings.localStyleProfile.baselineDriftRatio < 0 ||
+    settings.localStyleProfile.baselineDriftRatio > 0.1 ||
+    settings.localStyleProfile.wordSizeVariationPct < 0 ||
+    settings.localStyleProfile.wordSizeVariationPct > 10 ||
+    settings.localStyleProfile.inkSpreadRatio < 0 ||
+    settings.localStyleProfile.inkSpreadRatio > 0.04 ||
+    settings.localStyleProfile.lowercaseHeightRatio < 0.3 ||
+    settings.localStyleProfile.lowercaseHeightRatio > 0.55 ||
     Object.values(realism).some(
       (effect) => effect.strength < 0 || effect.strength > 2,
     )
@@ -424,7 +477,12 @@ function makeWordStyle(
   settings: HandwritingSettings,
 ): WordStyle {
   const { realism } = settings
-  const wordSize = enabledAmount(realism.wordSize, 0.04)
+  const wordSize = enabledAmount(
+    realism.wordSize,
+    settings.localStyleProfile.enabled
+      ? settings.localStyleProfile.wordSizeVariationPct / 100
+      : 0.04,
+  )
   const slant = enabledAmount(realism.lineSlant, 0.8)
   const inkDensity = enabledAmount(realism.ink, 0.08)
   const varyInk =
@@ -502,7 +560,7 @@ function applyScanFilter(
 }
 
 export async function renderPage(
-  text: string,
+  content: string | HandwritingContentBlock[],
   settings: HandwritingSettings,
   glyphs: ExtractedGlyph[],
   seed: number,
@@ -521,11 +579,52 @@ export async function renderPage(
     variants.sort((a, b) => (a.variant ?? 1) - (b.variant ?? 1))
   }
 
+  const lowercaseHeights = glyphs
+    .filter(
+      (glyph) =>
+        !glyph.missing &&
+        /^[aceimnorsuvwxz]$/u.test(glyph.char) &&
+        Number.isFinite(glyph.hMm) &&
+        glyph.hMm > 0,
+    )
+    .map((glyph) => glyph.hMm)
+    .sort((a, b) => a - b)
+  const typicalGlyphHeightMm =
+    lowercaseHeights[Math.floor(lowercaseHeights.length / 2)] ?? 4.5
+  const sampleBandEnvelopeMm = (() => {
+    let topMm = 0
+    let bottomMm = 0
+    for (const variants of glyphsByCharacter.values()) {
+      const glyph = variants[0]
+      topMm = Math.min(topMm, glyph.offsetBelowBaselineMm - glyph.hMm)
+      bottomMm = Math.max(bottomMm, glyph.offsetBelowBaselineMm)
+    }
+    return bottomMm - topMm
+  })()
+  const requestedXHeightMm =
+    settings.lineSpacingMm * settings.localStyleProfile.lowercaseHeightRatio
+  const xHeightScale =
+    settings.localStyleProfile.enabled && typicalGlyphHeightMm > 0
+      ? requestedXHeightMm / typicalGlyphHeightMm
+      : 1
+  // Keep some vertical breathing room for neighboring lines, including tails.
+  const envelopeScale =
+    settings.localStyleProfile.enabled && sampleBandEnvelopeMm > 0
+      ? (settings.lineSpacingMm * 0.9) / sampleBandEnvelopeMm
+      : 1
+  const profileSizeScale = Math.min(xHeightScale, envelopeScale)
+  const effectiveSizeScale = settings.sizeScale * profileSizeScale
+
   const missingCharacters = new Set<string>()
   const variantHistory = new Map<string, number[]>()
   const spaceGlyph = glyphsByCharacter.get('n')?.[0]
   const spaceWidthMm =
-    (spaceGlyph?.wMm ?? 4) * settings.wordSpaceScale * settings.sizeScale
+    (spaceGlyph?.wMm ?? 4) *
+    settings.wordSpaceScale *
+    effectiveSizeScale *
+    (settings.localStyleProfile.enabled
+      ? settings.localStyleProfile.wordSpacingMultiplier
+      : 1)
   const maxLineWidthMm =
     STENCIL_LAYOUT.page.widthMm - settings.marginsMm.left - settings.marginsMm.right
 
@@ -576,7 +675,7 @@ export async function renderPage(
 
     const wordGlyphSize = enabledAmount(settings.realism.wordSize, 0.015)
     const sizeFactor =
-      settings.sizeScale *
+      effectiveSizeScale *
       word.sizeFactor *
       (1 + randomSigned(random, wordGlyphSize)) *
       (1 + randomSigned(random, settings.sizeJitterPct / 100))
@@ -610,123 +709,210 @@ export async function renderPage(
     return width
   }
 
-  const lines: TextLine[] = []
+  const contentBlocks: HandwritingContentBlock[] =
+    typeof content === 'string' ? [{ kind: 'text', text: content }] : content
+  const flowItems: FlowItem[] = []
   let currentLine = makeLine()
   let pendingSpaces = 0
   let punctuationNeedsSingleSpace = false
   let nextWordId = 0
-  const normalizedText = text.replace(/\r\n?/g, '\n').replace(/\t/g, '    ')
-  const tokens = normalizedText.match(/\n| +|[^ \n]+/gu) ?? []
-
-  for (const token of tokens) {
-    if (token === '\n') {
-      lines.push(currentLine)
-      currentLine = makeLine()
-      pendingSpaces = 0
-      punctuationNeedsSingleSpace = false
-      continue
-    }
-    if (/^ +$/u.test(token)) {
-      pendingSpaces = punctuationNeedsSingleSpace
-        ? 1
-        : pendingSpaces + token.length
-      continue
-    }
-
-    const wordParts = token.match(/[^.,;:!?]+[.,;:!?]*|[.,;:!?]+/gu) ?? []
-    for (const part of wordParts) {
-      if (PUNCTUATION.test(part)) {
-        pendingSpaces = 0
-        punctuationNeedsSingleSpace = false
-      }
-
-      const word = makeWordStyle(random, nextWordId++, settings)
-      const wordInstances: GlyphInstance[] = []
-      for (const character of Array.from(part)) {
-        const instance = makeGlyphInstance(character, word)
-        if (instance) wordInstances.push(instance)
-      }
-      if (wordInstances.length === 0) {
-        pendingSpaces = ENDS_WITH_PUNCTUATION.test(part) ? 1 : 0
-        punctuationNeedsSingleSpace = pendingSpaces === 1
-        continue
-      }
-      if (settings.smartSpacing) {
-        const profiles = await Promise.all(
-          wordInstances.map((instance) => getEdgeProfile(instance.glyph)),
-        )
-        wordInstances.forEach((instance, index) => {
-          instance.edgeProfile = profiles[index]
-        })
-      }
-
-      const leadingSpaceMm = measureSpaces(pendingSpaces)
-      pendingSpaces = 0
-      punctuationNeedsSingleSpace = false
-
-      if (settings.autoFit && currentLine.placements.length > 0) {
-        const measuredWord = copyLine(currentLine)
-        if (leadingSpaceMm > 0) appendSpace(measuredWord, leadingSpaceMm)
-        for (const instance of wordInstances) {
-          appendGlyph(measuredWord, instance, settings.smartSpacing)
-        }
-        if (
-          measuredWord.rightEdgeMm >
-          maxLineWidthMm - measuredWord.startOffsetMm
-        ) {
-          lines.push(currentLine)
-          currentLine = makeLine()
-        }
-      }
-
-      let spacesForNextGlyph = leadingSpaceMm
-      for (const instance of wordInstances) {
-        const measuredGlyph = copyLine(currentLine)
-        if (spacesForNextGlyph > 0) appendSpace(measuredGlyph, spacesForNextGlyph)
-        appendGlyph(measuredGlyph, instance, settings.smartSpacing)
-
-        if (
-          currentLine.placements.length > 0 &&
-          measuredGlyph.rightEdgeMm >
-            maxLineWidthMm - measuredGlyph.startOffsetMm
-        ) {
-          lines.push(currentLine)
-          currentLine = makeLine()
-          appendGlyph(currentLine, instance, settings.smartSpacing)
-        } else {
-          currentLine = measuredGlyph
-        }
-        spacesForNextGlyph = 0
-      }
-
-      if (ENDS_WITH_PUNCTUATION.test(part)) {
-        pendingSpaces = 1
-        punctuationNeedsSingleSpace = true
-      }
-    }
-  }
-  lines.push(currentLine)
-
   const layoutStrength = settings.realism.layoutIrregularity.enabled
     ? settings.realism.layoutIrregularity.strength
     : 0
   const maximumLineSpacing = settings.lineSpacingMm + 0.3 * layoutStrength
-  const linesPerPage = Math.max(
-    1,
-    Math.floor(
-      (STENCIL_LAYOUT.page.heightMm -
-        settings.marginsMm.top -
-        settings.marginsMm.bottom) /
-        maximumLineSpacing,
-    ) + 1,
-  )
+  const bottomLimitMm = STENCIL_LAYOUT.page.heightMm - settings.marginsMm.bottom
+  const printableHeightMm = bottomLimitMm - settings.marginsMm.top
+
+  function flushCurrentLine() {
+    flowItems.push({ kind: 'line', line: currentLine })
+    currentLine = makeLine()
+  }
+
+  async function appendTextBlock(text: string) {
+    const normalizedText = text.replace(/\r\n?/g, '\n').replace(/\t/g, '    ')
+    const tokens = normalizedText.match(/\n| +|[^ \n]+/gu) ?? []
+
+    for (const token of tokens) {
+      if (token === '\n') {
+        flushCurrentLine()
+        pendingSpaces = 0
+        punctuationNeedsSingleSpace = false
+        continue
+      }
+      if (/^ +$/u.test(token)) {
+        pendingSpaces = punctuationNeedsSingleSpace
+          ? 1
+          : pendingSpaces + token.length
+        continue
+      }
+
+      const wordParts = token.match(/[^.,;:!?]+[.,;:!?]*|[.,;:!?]+/gu) ?? []
+      for (const part of wordParts) {
+        if (PUNCTUATION.test(part)) {
+          pendingSpaces = 0
+          punctuationNeedsSingleSpace = false
+        }
+
+        const word = makeWordStyle(random, nextWordId++, settings)
+        const wordInstances: GlyphInstance[] = []
+        for (const character of Array.from(part)) {
+          const instance = makeGlyphInstance(character, word)
+          if (instance) wordInstances.push(instance)
+        }
+        if (wordInstances.length === 0) {
+          pendingSpaces = ENDS_WITH_PUNCTUATION.test(part) ? 1 : 0
+          punctuationNeedsSingleSpace = pendingSpaces === 1
+          continue
+        }
+        if (settings.smartSpacing) {
+          const profiles = await Promise.all(
+            wordInstances.map((instance) => getEdgeProfile(instance.glyph)),
+          )
+          wordInstances.forEach((instance, index) => {
+            instance.edgeProfile = profiles[index]
+          })
+        }
+
+        const leadingSpaceMm = measureSpaces(pendingSpaces)
+        pendingSpaces = 0
+        punctuationNeedsSingleSpace = false
+
+        if (settings.autoFit && currentLine.placements.length > 0) {
+          const measuredWord = copyLine(currentLine)
+          if (leadingSpaceMm > 0) appendSpace(measuredWord, leadingSpaceMm)
+          for (const instance of wordInstances) {
+            appendGlyph(measuredWord, instance, settings.smartSpacing)
+          }
+          if (
+            measuredWord.rightEdgeMm >
+            maxLineWidthMm - measuredWord.startOffsetMm
+          ) {
+            flushCurrentLine()
+          }
+        }
+
+        let spacesForNextGlyph = leadingSpaceMm
+        for (const instance of wordInstances) {
+          const measuredGlyph = copyLine(currentLine)
+          if (spacesForNextGlyph > 0) appendSpace(measuredGlyph, spacesForNextGlyph)
+          appendGlyph(measuredGlyph, instance, settings.smartSpacing)
+
+          if (
+            currentLine.placements.length > 0 &&
+            measuredGlyph.rightEdgeMm >
+              maxLineWidthMm - measuredGlyph.startOffsetMm
+          ) {
+            flushCurrentLine()
+            appendGlyph(currentLine, instance, settings.smartSpacing)
+          } else {
+            currentLine = measuredGlyph
+          }
+          spacesForNextGlyph = 0
+        }
+
+        if (ENDS_WITH_PUNCTUATION.test(part)) {
+          pendingSpaces = 1
+          punctuationNeedsSingleSpace = true
+        }
+      }
+    }
+  }
+
+  for (const [index, block] of contentBlocks.entries()) {
+    const nextBlock = contentBlocks[index + 1]
+    if (block.kind === 'image') {
+      if (currentLine.placements.length > 0) flushCurrentLine()
+      pendingSpaces = 0
+      punctuationNeedsSingleSpace = false
+      const bitmap = await getDiagramBitmap(block.blob)
+      const requestedWidthMm = Math.min(
+        Math.max(block.widthMm, 1),
+        STENCIL_LAYOUT.page.widthMm -
+          settings.marginsMm.left -
+          settings.marginsMm.right,
+      )
+      const aspectRatio = bitmap.height / bitmap.width
+      let widthMm = requestedWidthMm
+      let heightMm = widthMm * aspectRatio
+      if (heightMm > printableHeightMm) {
+        const scale = printableHeightMm / heightMm
+        widthMm *= scale
+        heightMm = printableHeightMm
+      }
+      flowItems.push({ kind: 'image', bitmap, widthMm, heightMm })
+      continue
+    }
+
+    await appendTextBlock(block.text)
+    if (nextBlock?.kind === 'text') {
+      flushCurrentLine()
+      flowItems.push({ kind: 'line', line: currentLine })
+      currentLine = makeLine()
+    } else if (nextBlock?.kind === 'image' && block.text.length > 0) {
+      flushCurrentLine()
+    }
+  }
+  const lastBlock = contentBlocks[contentBlocks.length - 1]
+  if (lastBlock?.kind !== 'image' || currentLine.placements.length > 0) {
+    flowItems.push({ kind: 'line', line: currentLine })
+  }
+
+  const printableWidthMm =
+    STENCIL_LAYOUT.page.widthMm -
+    settings.marginsMm.left -
+    settings.marginsMm.right
+  const pageContents: PositionedFlowItem[][] = []
+  let pageItems: PositionedFlowItem[] = []
+  let lineY = settings.marginsMm.top
+  let paginationY = settings.marginsMm.top
+
+  function startNextPage() {
+    if (pageItems.length > 0) pageContents.push(pageItems)
+    pageItems = []
+    lineY = settings.marginsMm.top
+    paginationY = settings.marginsMm.top
+  }
+
+  for (const item of flowItems) {
+    if (item.kind === 'line') {
+      if (paginationY > bottomLimitMm && pageItems.length > 0) {
+        startNextPage()
+      }
+      pageItems.push({ kind: 'line', line: item.line, baselineY: lineY })
+      const lineAdvance =
+        settings.lineSpacingMm +
+        randomSigned(random, 0.3 * layoutStrength)
+      lineY += lineAdvance
+      paginationY += maximumLineSpacing
+      continue
+    }
+
+    if (
+      paginationY + item.heightMm > bottomLimitMm &&
+      pageItems.length > 0
+    ) {
+      startNextPage()
+    }
+    pageItems.push({
+      kind: 'image',
+      bitmap: item.bitmap,
+      xMm: settings.marginsMm.left + (printableWidthMm - item.widthMm) / 2,
+      topMm: lineY,
+      widthMm: item.widthMm,
+      heightMm: item.heightMm,
+    })
+    lineY += item.heightMm + maximumLineSpacing
+    paginationY += item.heightMm + maximumLineSpacing
+  }
+  if (pageItems.length > 0) pageContents.push(pageItems)
+
   const tintedGlyphs = new Map<
     Blob,
     Map<string, Promise<TintedGlyph>>
   >()
   const pages: HTMLCanvasElement[] = []
 
-  for (let pageStart = 0; pageStart < lines.length; pageStart += linesPerPage) {
+  for (const pageContent of pageContents) {
     const canvas = document.createElement('canvas')
     canvas.width = Math.round(STENCIL_LAYOUT.page.widthMm * PIXELS_PER_MM)
     canvas.height = Math.round(STENCIL_LAYOUT.page.heightMm * PIXELS_PER_MM)
@@ -755,19 +941,27 @@ export async function renderPage(
       }
     }
 
-    const pageLines = lines.slice(pageStart, pageStart + linesPerPage)
+    const pageLineCount = pageContent.filter((item) => item.kind === 'line').length
     const fatigueStrength = enabledAmount(settings.realism.fatigue, 1)
     const fatigueSlantDirection = random() < 0.5 ? -1 : 1
-    let baselineY = settings.marginsMm.top
-    for (const [lineIndex, line] of pageLines.entries()) {
-      if (lineIndex > 0) {
-        baselineY +=
-          settings.lineSpacingMm +
-          randomSigned(random, 0.3 * layoutStrength)
+    let lineIndex = 0
+    for (const item of pageContent) {
+      if (item.kind === 'image') {
+        context.drawImage(
+          item.bitmap,
+          item.xMm * PIXELS_PER_MM,
+          item.topMm * PIXELS_PER_MM,
+          item.widthMm * PIXELS_PER_MM,
+          item.heightMm * PIXELS_PER_MM,
+        )
+        continue
       }
 
+      const line = item.line
+      const baselineY = item.baselineY
       const pageProgress =
-        pageLines.length <= 1 ? 0 : lineIndex / (pageLines.length - 1)
+        pageLineCount <= 1 ? 0 : lineIndex / (pageLineCount - 1)
+      lineIndex += 1
       const fatigueScale = 1 - pageProgress * 0.04 * fatigueStrength
       const lineRotation =
         randomSigned(
@@ -780,7 +974,14 @@ export async function renderPage(
           fatigueStrength
       const driftWaves = createDriftWaves(
         random,
-        enabledAmount(settings.realism.baselineDrift, 0.6),
+        enabledAmount(
+          settings.realism.baselineDrift,
+          settings.localStyleProfile.enabled
+            ? typicalGlyphHeightMm *
+                effectiveSizeScale *
+                settings.localStyleProfile.baselineDriftRatio
+            : 0.6,
+        ),
       )
 
       context.save()
@@ -792,7 +993,13 @@ export async function renderPage(
 
       for (const { instance, xMm, wordStartMm } of line.placements) {
         const inkEffect = settings.realism.ink
-        const dilationPx = enabledAmount(inkEffect, 0.15) * PIXELS_PER_MM
+        const dilationPx =
+          enabledAmount(
+            inkEffect,
+            settings.localStyleProfile.enabled
+              ? instance.heightMm * settings.localStyleProfile.inkSpreadRatio
+              : 0.15,
+          ) * PIXELS_PER_MM
         const blurPx = enabledAmount(inkEffect, 0.3)
         const cacheKey = `${instance.wordInkColor}:${dilationPx}:${blurPx}:${instance.wordInkDensity}`
         const glyphCache = tintedGlyphs.get(instance.glyph.blob) ?? new Map()
@@ -831,6 +1038,18 @@ export async function renderPage(
         context.rotate((instance.wordRotationDeg * Math.PI) / 180)
         context.translate(localCenterX, localCenterY)
         context.rotate((instance.rotationDeg * Math.PI) / 180)
+        if (settings.localStyleProfile.enabled) {
+          context.transform(
+            1,
+            0,
+            -Math.tan(
+              (settings.localStyleProfile.slantDeg * Math.PI) / 180,
+            ),
+            1,
+            0,
+            0,
+          )
+        }
         context.globalAlpha = 1
         context.filter = blurPx > 0 ? `blur(${blurPx}px)` : 'none'
         context.drawImage(

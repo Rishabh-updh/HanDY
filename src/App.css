@@ -231,6 +231,33 @@
   color: #c4c4c8;
 }
 
+.preview-page-switch {
+  display: flex;
+  gap: 3px;
+}
+
+.preview-page-switch button {
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #9a9aa0;
+  font: inherit;
+  font-size: inherit;
+  letter-spacing: inherit;
+  cursor: pointer;
+}
+
+.preview-page-switch button[aria-pressed='true'] {
+  background: #ededf0;
+  color: #55555b;
+}
+
+.preview-page-switch button:focus-visible {
+  outline: 2px solid #9db8a6;
+  outline-offset: 2px;
+}
+
 .preview-wrap {
   width: min(100%, 390px);
   justify-self: center;
@@ -297,6 +324,11 @@
 
 .baseline-line {
   border-top: 0.5px solid;
+}
+
+.preview-cell i.writing-guide {
+  right: auto;
+  border-top-style: dotted;
 }
 
 .marker {

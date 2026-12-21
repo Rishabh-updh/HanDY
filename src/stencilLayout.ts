@@ -32,6 +32,12 @@ type StencilCell = {
   variant?: number
 }
 
+type AlignmentGuideKind =
+  | 'xHeight'
+  | 'capHeight'
+  | 'punctuationBaseline'
+  | 'punctuationMidline'
+
 type StencilZoneGeometry = {
   pageNumber: number
   row: number
@@ -39,6 +45,11 @@ type StencilZoneGeometry = {
   cellRectPt: ReturnType<typeof rectangleInPdfPoints>
   writingZoneRectPt: ReturnType<typeof rectangleInPdfPoints>
   baselineYPt: number
+  alignmentGuide?: {
+    kind: AlignmentGuideKind
+    yPt: number
+    offsetMmAboveBaseline: number
+  }
 }
 
 export type StencilWritingZone = StencilZoneGeometry & {
@@ -69,6 +80,18 @@ const cells: StencilCell[] = [
 
 const cellsPerPage = grid.columns * grid.rows
 const expectedCellCount = page.count * cellsPerPage
+const alignmentGuides = {
+  positionsMmAboveBaseline: {
+    xHeight: 3.5,
+    capHeight: 6,
+    punctuationBaseline: 0,
+    punctuationMidline: 3.5,
+  },
+  markLengthMm: 8,
+  colorHex: '#d5dee7',
+  thicknessPt: 0.35,
+  dashArrayPt: [0.25, 1.1],
+}
 
 if (cells.length !== expectedCellCount) {
   throw new Error(`Expected ${expectedCellCount} stencil cells, received ${cells.length}.`)
@@ -84,6 +107,25 @@ function rectangleInPdfPoints(xMm: number, yTopMm: number, widthMm: number, heig
     yPt: page.heightPt - yTopMm * POINTS_PER_MM,
     widthPt: widthMm * POINTS_PER_MM,
     heightPt: heightMm * POINTS_PER_MM,
+  }
+}
+
+function alignmentGuideForCharacter(character: string, baselineYPt: number) {
+  const kind: AlignmentGuideKind =
+    /^[a-z]$/u.test(character)
+      ? 'xHeight'
+      : /^[A-Z0-9]$/u.test(character) || character === "'" || character === '"'
+        ? 'capHeight'
+        : character === '.' || character === ','
+          ? 'punctuationBaseline'
+          : 'punctuationMidline'
+  const offsetMmAboveBaseline =
+    alignmentGuides.positionsMmAboveBaseline[kind]
+
+  return {
+    kind,
+    yPt: baselineYPt + offsetMmAboveBaseline * POINTS_PER_MM,
+    offsetMmAboveBaseline,
   }
 }
 
@@ -108,6 +150,8 @@ const writingZones: StencilWritingZone[] = Array.from({ length: expectedCellCoun
   }
 
   const cellBottomPt = cellRectPt.yPt - cellRectPt.heightPt
+  const baselineYPt =
+    cellBottomPt + cellSizePt * grid.baselineFromBottomRatio
 
   return {
     pageNumber: pageIndex + 1,
@@ -118,7 +162,11 @@ const writingZones: StencilWritingZone[] = Array.from({ length: expectedCellCoun
     variant: cell.variant,
     cellRectPt,
     writingZoneRectPt,
-    baselineYPt: cellBottomPt + cellSizePt * grid.baselineFromBottomRatio,
+    baselineYPt,
+    alignmentGuide: alignmentGuideForCharacter(
+      cell.character,
+      baselineYPt,
+    ),
   }
 })
 
@@ -172,6 +220,9 @@ const variantWritingZones: VariantStencilWritingZone[] = writingZones.map(
       label: cell?.label,
       variant: cell?.variant,
       drawBorder: Boolean(cell),
+      alignmentGuide: cell
+        ? alignmentGuideForCharacter(cell.character, zone.baselineYPt)
+        : undefined,
     }
   },
 )
@@ -192,6 +243,7 @@ export const STENCIL_LAYOUT = {
     labelStripHeightPt,
     writingZones,
   },
+  alignmentGuides,
   cells,
   variantSheets: {
     cells: variantCells,
