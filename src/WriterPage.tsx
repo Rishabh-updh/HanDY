@@ -119,7 +119,7 @@ function messageFromError(error: unknown) {
 function handwrittenPdfFilename(fileName?: string) {
   if (!fileName) return 'handy-handwriting-a4.pdf'
   const baseName = fileName
-    .replace(/\.docx$/iu, '')
+    .replace(/\.(?:docx|txt|pdf)$/iu, '')
     .replace(/[<>:"/\\|?*]/gu, '-')
     .split('')
     .map((character) => (character.charCodeAt(0) < 32 ? '-' : character))
@@ -252,9 +252,11 @@ function WriterPage() {
   const [requestedPage, setRequestedPage] = useState(0)
   const [importedDocument, setImportedDocument] =
     useState<(DocxImportResult & { fileName: string }) | null>(null)
-  const [docxError, setDocxError] = useState('')
-  const [isImportingDocx, setIsImportingDocx] = useState(false)
-  const [isDraggingDocx, setIsDraggingDocx] = useState(false)
+  const [documentImportError, setDocumentImportError] = useState('')
+  const [documentImportWarning, setDocumentImportWarning] = useState('')
+  const [documentFileName, setDocumentFileName] = useState('')
+  const [isImportingDocument, setIsImportingDocument] = useState(false)
+  const [isDraggingDocument, setIsDraggingDocument] = useState(false)
   const [diagrams, setDiagrams] = useState<DiagramBlock[]>([])
   const [isAddingDiagram, setIsAddingDiagram] = useState(false)
   const [documentOrder, setDocumentOrder] = useState<DocumentOrderEntry[]>([
@@ -267,7 +269,7 @@ function WriterPage() {
     totalPages: number
     message: string
   } | null>(null)
-  const docxInputRef = useRef<HTMLInputElement>(null)
+  const documentInputRef = useRef<HTMLInputElement>(null)
   const diagramInputRef = useRef<HTMLInputElement>(null)
   const nextTextBlockId = useRef(1)
 
@@ -550,47 +552,64 @@ function WriterPage() {
     setSeed(randomSeed[0] ?? Date.now())
   }
 
-  async function importWordFile(file: File) {
-    setDocxError('')
-    if (!file.name.toLowerCase().endsWith('.docx')) {
-      setDocxError('HanDY currently supports Microsoft Word .docx files only.')
+  async function importDocumentFile(file: File) {
+    setDocumentImportError('')
+    setDocumentImportWarning('')
+    const extension = file.name.toLowerCase().split('.').pop()
+    if (!['docx', 'txt', 'pdf'].includes(extension ?? '')) {
+      setDocumentImportError('Choose a .docx, .txt, or .pdf document.')
       return
     }
 
-    setIsImportingDocx(true)
+    setIsImportingDocument(true)
     try {
-      const { importDocx } = await import('./lib/importDocx')
-      const result = await importDocx(file)
-      if (result.blocks.length === 0) {
-        throw new Error(
-          'No readable headings, paragraphs, or list items were found. Images, tables, equations, and other unsupported content are not imported.',
-        )
-      }
+      if (extension === 'txt') {
+        const plainText = (await file.text()).replace(/^\uFEFF/u, '')
+        replaceDocumentFromImport(plainText)
+        setImportedDocument(null)
+        setDocumentFileName(file.name)
+      } else if (extension === 'pdf') {
+        const { importPdfText } = await import('./lib/importPdf')
+        const result = await importPdfText(file)
+        replaceDocumentFromImport(result.text)
+        setImportedDocument(null)
+        setDocumentFileName(file.name)
+        setDocumentImportWarning(result.warning)
+      } else {
+        const { importDocx } = await import('./lib/importDocx')
+        const result = await importDocx(file)
+        if (result.blocks.length === 0) {
+          throw new Error(
+            'No readable headings, paragraphs, or list items were found. Images, tables, equations, and other unsupported content are not imported.',
+          )
+        }
 
-      setImportedDocument({ ...result, fileName: file.name })
-      replaceDocumentFromImport(result.text)
+        setImportedDocument({ ...result, fileName: file.name })
+        setDocumentFileName(file.name)
+        replaceDocumentFromImport(result.text)
+      }
       setRequestedPage(0)
     } catch (error) {
-      setDocxError(
+      setDocumentImportError(
         error instanceof Error
           ? error.message
-          : 'Could not import this Word document.',
+          : 'Could not import this document.',
       )
     } finally {
-      setIsImportingDocx(false)
+      setIsImportingDocument(false)
     }
   }
 
-  function handleDocxDrop(event: ReactDragEvent<HTMLDivElement>) {
+  function handleDocumentDrop(event: ReactDragEvent<HTMLDivElement>) {
     event.preventDefault()
-    setIsDraggingDocx(false)
+    setIsDraggingDocument(false)
     const files = Array.from(event.dataTransfer.files)
     if (files.length > 1) {
-      setDocxError('Import one .docx file at a time.')
+      setDocumentImportError('Import one document at a time.')
       return
     }
     const file = files[0]
-    if (file) void importWordFile(file)
+    if (file) void importDocumentFile(file)
   }
 
   async function downloadPreviewPdf() {
@@ -646,7 +665,9 @@ function WriterPage() {
       const downloadUrl = URL.createObjectURL(pdfBlob)
       const downloadLink = document.createElement('a')
       downloadLink.href = downloadUrl
-      downloadLink.download = handwrittenPdfFilename(importedDocument?.fileName)
+      downloadLink.download = handwrittenPdfFilename(
+        documentFileName || importedDocument?.fileName,
+      )
       document.body.append(downloadLink)
       downloadLink.click()
       downloadLink.remove()
@@ -682,10 +703,10 @@ function WriterPage() {
       <div className="writer-layout">
         <aside className="writer-controls">
           <div
-            className={`docx-dropzone ${isDraggingDocx ? 'is-dragging' : ''}`}
+            className={`docx-dropzone ${isDraggingDocument ? 'is-dragging' : ''}`}
             onDragEnter={(event) => {
               event.preventDefault()
-              setIsDraggingDocx(true)
+              setIsDraggingDocument(true)
             }}
             onDragOver={(event) => {
               event.preventDefault()
@@ -693,42 +714,49 @@ function WriterPage() {
             }}
             onDragLeave={(event) => {
               event.preventDefault()
-              setIsDraggingDocx(false)
+              setIsDraggingDocument(false)
             }}
-            onDrop={handleDocxDrop}
+            onDrop={handleDocumentDrop}
           >
             <div>
-              <strong>Import a Word document</strong>
-              <span>Choose or drop a .docx file</span>
+              <strong>Import a document</strong>
+              <span>Choose or drop a .docx, .txt, or text-based .pdf</span>
             </div>
             <button
               className="docx-import-button"
               type="button"
-              onClick={() => docxInputRef.current?.click()}
-              disabled={isImportingDocx || isAddingDiagram || isExporting}
+              onClick={() => documentInputRef.current?.click()}
+              disabled={isImportingDocument || isAddingDiagram || isExporting}
             >
-              {isImportingDocx ? 'Importing…' : 'Choose .docx'}
+              {isImportingDocument ? 'Importing…' : 'Choose file'}
             </button>
             <input
-              ref={docxInputRef}
+              ref={documentInputRef}
               className="docx-file-input"
               type="file"
-              accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-              aria-label="Choose a Microsoft Word .docx file"
-              disabled={isImportingDocx || isAddingDiagram || isExporting}
+              accept=".docx,.txt,.pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain,application/pdf"
+              aria-label="Choose a .docx, .txt, or PDF document"
+              disabled={isImportingDocument || isAddingDiagram || isExporting}
               onChange={(event) => {
                 const file = event.currentTarget.files?.[0]
-                if (file) void importWordFile(file)
+                if (file) void importDocumentFile(file)
                 event.currentTarget.value = ''
               }}
             />
           </div>
-          {isImportingDocx && (
+          {isImportingDocument && (
             <p className="docx-import-status" role="status">
-              Reading Word document…
+              Reading document…
             </p>
           )}
-          {docxError && <p className="writer-error" role="alert">{docxError}</p>}
+          {documentImportError && (
+            <p className="writer-error" role="alert">{documentImportError}</p>
+          )}
+          {documentImportWarning && (
+            <p className="docx-import-summary" role="status">
+              {documentImportWarning}
+            </p>
+          )}
           {importedDocument && (
             <div className="docx-import-summary">
               <strong>{importedDocument.fileName}</strong>
@@ -799,7 +827,7 @@ function WriterPage() {
               className="diagram-upload-button"
               type="button"
               onClick={() => diagramInputRef.current?.click()}
-              disabled={isAddingDiagram || isImportingDocx || isExporting}
+              disabled={isAddingDiagram || isImportingDocument || isExporting}
             >
               {isAddingDiagram ? 'Adding diagram…' : 'Upload diagram'}
             </button>
@@ -809,7 +837,7 @@ function WriterPage() {
               type="file"
               accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
               aria-label="Upload a PNG, JPEG, or WebP diagram"
-              disabled={isAddingDiagram || isImportingDocx || isExporting}
+              disabled={isAddingDiagram || isImportingDocument || isExporting}
               onChange={(event) => {
                 const file = event.currentTarget.files?.[0]
                 if (file) void addDiagramFile(file)
@@ -1334,7 +1362,7 @@ function WriterPage() {
                 disabled={
                   isExporting ||
                   isAddingDiagram ||
-                  isImportingDocx ||
+                  isImportingDocument ||
                   isRendering ||
                   renderedPages.length === 0
                 }

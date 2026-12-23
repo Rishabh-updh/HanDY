@@ -141,6 +141,69 @@ export async function loadAllStoredGlyphs() {
   })
 }
 
+export async function mergeStoredGlyphs(
+  importedGlyphs: ExtractedGlyph[],
+  overwriteConflicts: boolean,
+) {
+  const database = await openDatabase()
+  const transaction = database.transaction(GLYPH_STORE, 'readwrite')
+  const done = transactionComplete(transaction)
+  const store = transaction.objectStore(GLYPH_STORE)
+  const request = store.getAll()
+  let mergeError: unknown
+  const result = { added: 0, replaced: 0, skipped: 0 }
+
+  request.onsuccess = () => {
+    try {
+      const byVariant = new Map(
+        (request.result as ExtractedGlyph[]).map((glyph) => [
+          `${glyph.char}\u0000${glyph.variant ?? 1}`,
+          glyph,
+        ]),
+      )
+      const ids = new Set(
+        (request.result as ExtractedGlyph[]).map((glyph) => glyph.id),
+      )
+
+      for (const glyph of importedGlyphs) {
+        const key = `${glyph.char}\u0000${glyph.variant ?? 1}`
+        const conflict = byVariant.get(key)
+        if (conflict && !overwriteConflicts) {
+          result.skipped += 1
+          continue
+        }
+        if (conflict) {
+          store.delete(conflict.id)
+          ids.delete(conflict.id)
+          result.replaced += 1
+        } else {
+          result.added += 1
+        }
+
+        const id = ids.has(glyph.id) ? `import:${crypto.randomUUID()}` : glyph.id
+        const savedGlyph = { ...glyph, id }
+        store.put(savedGlyph)
+        ids.add(id)
+        byVariant.set(key, savedGlyph)
+      }
+    } catch (error) {
+      mergeError = error
+      transaction.abort()
+    }
+  }
+  request.onerror = () => {
+    mergeError = request.error ?? new Error('Could not read the glyph library.')
+    transaction.abort()
+  }
+
+  try {
+    await done
+  } catch (error) {
+    throw mergeError ?? error
+  }
+  return result
+}
+
 export async function deleteStoredGlyph(id: string) {
   const database = await openDatabase()
   const transaction = database.transaction(GLYPH_STORE, 'readwrite')

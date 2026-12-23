@@ -135,6 +135,16 @@
   font-size: 9px;
 }
 
+.glyph-library-file-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  clip-path: inset(50%);
+}
+
 @media (max-width: 620px) {
   .glyph-readiness-metrics {
     grid-template-columns: 1fr;

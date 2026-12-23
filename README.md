@@ -65,15 +65,25 @@ preview and the **Download PDF** export. Use **Reseed** to generate a new
 variation. Characters without stored glyphs are skipped and listed below the
 preview with occurrence counts.
 
-The **Write** page also accepts Microsoft Word `.docx` files by file chooser or
-drag and drop. Headings, paragraphs, and numbered or bulleted list items are
-converted into the existing editable text workflow. Images, tables, equations,
-and other content that cannot be converted are reported. Export the rendered
-pages with **Export PDF**; the file uses the document name with
+The **Write** page accepts `.docx`, `.txt`, and `.pdf` files by file chooser or
+drag and drop. Word headings, paragraphs, and numbered or bulleted list items
+are converted into the existing editable text workflow. Plain text is loaded
+directly. PDF text is extracted locally with PDF.js, grouping positioned items
+into lines and paragraphs; scanned pages and image-only PDFs have no selectable
+text to import. PDF images, equations, and diagrams are not converted. Export
+the rendered pages with **Export PDF**; the file uses the document name with
 `-handwritten.pdf` appended. Pages are encoded sequentially to limit memory use.
 Upload PNG, JPEG, or WebP diagrams to insert image blocks between document
 blocks. Move them in the flow and adjust their width; aspect ratio is preserved
 and oversized images are fitted to the printable page area.
+
+On **04 · Library**, use **Export library** to save all available glyphs,
+including their PNG data, labels, variants, dimensions, and baseline offsets,
+as one JSON backup. **Import library** merges it with this browser's library by
+character and variant. When variants conflict, choose whether to overwrite
+those existing glyphs; declining keeps them and still imports new variants.
+Both operations run locally. Move the downloaded JSON file yourself to transfer
+the library to another browser or device.
 
 ## Local handwriting-style proof of concept
 

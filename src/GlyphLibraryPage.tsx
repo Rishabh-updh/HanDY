@@ -2,7 +2,13 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   deleteStoredGlyph,
   loadAllStoredGlyphs,
+  mergeStoredGlyphs,
 } from './lib/glyphDatabase'
+import {
+  createGlyphLibraryBackup,
+  getGlyphVariantKey,
+  parseGlyphLibraryBackup,
+} from './lib/glyphLibraryBackup'
 import type { ExtractedGlyph } from './lib/scanStencil'
 import { STENCIL_LAYOUT } from './stencilLayout'
 import './GlyphLibraryPage.css'
@@ -42,12 +48,15 @@ function GlyphLibraryPage() {
   const [error, setError] = useState('')
   const [exportMessage, setExportMessage] = useState('')
   const [isExporting, setIsExporting] = useState(false)
+  const backupInputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     let active = true
     void loadAllStoredGlyphs()
       .then((storedGlyphs) => {
-        if (active) setGlyphs(storedGlyphs.filter((glyph) => !glyph.missing))
+        if (active) {
+          setGlyphs(storedGlyphs.filter((glyph) => !glyph.missing))
+        }
       })
       .catch((loadError: unknown) => {
         if (active) {
@@ -177,6 +186,72 @@ function GlyphLibraryPage() {
     }
   }
 
+  async function exportGlyphLibrary() {
+    setIsExporting(true)
+    setError('')
+    setExportMessage('Preparing the library backup…')
+    try {
+      const allGlyphs = (await loadAllStoredGlyphs()).filter(
+        (glyph) => !glyph.missing,
+      )
+      const backup = await createGlyphLibraryBackup(allGlyphs)
+      const file = new Blob([JSON.stringify(backup)], {
+        type: 'application/json',
+      })
+      const url = URL.createObjectURL(file)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = 'handy-glyph-library.json'
+      link.click()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+      setExportMessage(`Exported ${allGlyphs.length} glyph records locally.`)
+    } catch (exportError) {
+      setError(
+        exportError instanceof Error
+          ? exportError.message
+          : 'Could not export the glyph library.',
+      )
+    } finally {
+      setIsExporting(false)
+    }
+  }
+
+  async function importGlyphLibrary(file: File) {
+    setIsExporting(true)
+    setError('')
+    setExportMessage('Reading the library backup…')
+    try {
+      const importedGlyphs = await parseGlyphLibraryBackup(file)
+      const existingGlyphs = await loadAllStoredGlyphs()
+      const existingVariants = new Set(existingGlyphs.map(getGlyphVariantKey))
+      const conflictCount = importedGlyphs.filter((glyph) =>
+        existingVariants.has(getGlyphVariantKey(glyph)),
+      ).length
+      const overwriteConflicts =
+        conflictCount === 0 ||
+        window.confirm(
+          `${conflictCount} character + variant conflict${conflictCount === 1 ? '' : 's'} found. Overwrite the existing glyphs? Choose Cancel to keep existing conflicts and import only new variants.`,
+        )
+      const result = await mergeStoredGlyphs(
+        importedGlyphs,
+        overwriteConflicts,
+      )
+      const updatedGlyphs = await loadAllStoredGlyphs()
+      setGlyphs(updatedGlyphs.filter((glyph) => !glyph.missing))
+      setExportMessage(
+        `Imported ${result.added} new glyphs; replaced ${result.replaced}; kept ${result.skipped} existing conflicts.`,
+      )
+    } catch (importError) {
+      setError(
+        importError instanceof Error
+          ? importError.message
+          : 'Could not import this glyph library backup.',
+      )
+    } finally {
+      setIsExporting(false)
+    }
+  }
+
   return (
     <section className="glyph-library-page">
       <header className="glyph-library-heading">
@@ -229,13 +304,42 @@ function GlyphLibraryPage() {
             <button
               className="glyph-export-button"
               type="button"
+              disabled={isExporting}
+              onClick={() => void exportGlyphLibrary()}
+            >
+              {isExporting ? 'Working…' : 'Export library'}
+            </button>
+            <button
+              className="glyph-export-button"
+              type="button"
+              disabled={isExporting}
+              onClick={() => backupInputRef.current?.click()}
+            >
+              Import library
+            </button>
+            <input
+              ref={backupInputRef}
+              className="glyph-library-file-input"
+              type="file"
+              accept=".json,application/json"
+              aria-label="Choose a HanDY glyph library backup"
+              disabled={isExporting}
+              onChange={(event) => {
+                const file = event.currentTarget.files?.[0]
+                if (file) void importGlyphLibrary(file)
+                event.currentTarget.value = ''
+              }}
+            />
+            <button
+              className="glyph-export-button"
+              type="button"
               disabled={glyphs.length === 0 || isExporting}
               onClick={() => void exportTrainingDataset()}
             >
               {isExporting ? 'Preparing dataset…' : 'Download local dataset'}
             </button>
             <span>
-              Includes saved glyph crops and labels; created in this browser only.
+              Backups include all glyph data and stay on this device unless you move the file.
             </span>
           </div>
           {exportMessage && (
