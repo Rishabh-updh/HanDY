@@ -35,8 +35,38 @@ type ReviewCandidate = HarvestCandidate & {
   saved: boolean
 }
 
+type ReviewFilter = 'all' | 'pending' | 'low-confidence' | 'ambiguous' | 'accepted'
+
 type SampleList = {
   notes: string[]
+}
+
+const PAGE_SIZE = 48
+const CHARACTER_VARIANT_LIMIT = 40
+
+const AMBIGUOUS_GROUPS = [
+  ['c', 'C'],
+  ['o', 'O', '0'],
+  ['l', 'I', '1'],
+  ['s', 'S'],
+  ['v', 'V'],
+  ['w', 'W'],
+  ['x', 'X'],
+  ['z', 'Z'],
+  ['p', 'P'],
+  ['u', 'U'],
+  ['k', 'K'],
+] as const
+
+const AMBIGUOUS_MAP = new Map<string, readonly string[]>()
+for (const group of AMBIGUOUS_GROUPS) {
+  for (const label of group) {
+    AMBIGUOUS_MAP.set(label, group)
+  }
+}
+
+function getAmbiguousSiblings(label: string): readonly string[] {
+  return AMBIGUOUS_MAP.get(label) ?? []
 }
 
 function errorText(error: unknown) {
@@ -77,6 +107,10 @@ function NotesHarvestPage() {
     ...DEFAULT_INK_MASK_SETTINGS,
   })
   const [confidenceThreshold, setConfidenceThreshold] = useState(0.82)
+  const [reviewFilter, setReviewFilter] = useState<ReviewFilter>('all')
+  const [characterFilter, setCharacterFilter] = useState('')
+  const [reviewPage, setReviewPage] = useState(0)
+  const [activeCandidateId, setActiveCandidateId] = useState<string | null>(null)
   const [capMb, setCapMb] = useState(500)
   const [estimatedBytes, setEstimatedBytes] = useState(0)
   const [samples, setSamples] = useState<string[]>([])
@@ -164,6 +198,8 @@ function NotesHarvestPage() {
               })),
             ),
           )
+          setReviewPage(0)
+          setActiveCandidateId(null)
         })
         .catch((analysisError: unknown) => {
           if (active) setError(errorText(analysisError))
@@ -217,28 +253,122 @@ function NotesHarvestPage() {
     [existingNoteCounts, labelOptions, reviews],
   )
 
-  const groupedCandidates = useMemo(() => {
+  const filteredCandidates = useMemo(() => {
+    return reviews
+      .filter((candidate) => {
+        if (candidate.rejected) return false
+        if (characterFilter && candidate.selectedLabel !== characterFilter) {
+          return false
+        }
+        if (reviewFilter === 'pending') return !candidate.accepted && !candidate.saved
+        if (reviewFilter === 'low-confidence') {
+          return candidate.confidence < confidenceThreshold
+        }
+        if (reviewFilter === 'ambiguous') {
+          return getAmbiguousSiblings(candidate.selectedLabel).length > 0
+        }
+        if (reviewFilter === 'accepted') return candidate.accepted || candidate.saved
+        return true
+      })
+      .sort((left, right) => {
+        const labelCompare = left.selectedLabel.localeCompare(right.selectedLabel)
+        if (labelCompare !== 0) return labelCompare
+        return right.confidence - left.confidence
+      })
+  }, [reviews, characterFilter, reviewFilter, confidenceThreshold])
+
+  const totalPages = Math.max(1, Math.ceil(filteredCandidates.length / PAGE_SIZE))
+  const safeReviewPage = Math.min(reviewPage, totalPages - 1)
+  const pagedCandidates = useMemo(() => {
+    const start = safeReviewPage * PAGE_SIZE
+    return filteredCandidates.slice(start, start + PAGE_SIZE)
+  }, [filteredCandidates, safeReviewPage])
+
+  const groupedPagedCandidates = useMemo(() => {
     const grouped = new Map<string, ReviewCandidate[]>()
-    for (const candidate of reviews) {
-      if (candidate.rejected) continue
-      const prediction = candidate.predictions[0]?.label ?? 'Unmatched'
-      const group = grouped.get(prediction) ?? []
+    for (const candidate of pagedCandidates) {
+      const label = candidate.selectedLabel || 'Unmatched'
+      const group = grouped.get(label) ?? []
       group.push(candidate)
-      grouped.set(prediction, group)
+      grouped.set(label, group)
     }
-    return [...grouped.entries()]
-      .sort(([left], [right]) => left.localeCompare(right))
-      .map(([label, candidates]) => ({
-        label,
-        candidates: candidates.sort(
-          (left, right) => right.confidence - left.confidence,
-        ),
-      }))
-  }, [reviews])
+    return [...grouped.entries()].sort(([left], [right]) =>
+      left.localeCompare(right),
+    )
+  }, [pagedCandidates])
 
   const acceptedToSave = reviews.filter(
     (candidate) => candidate.accepted && !candidate.saved,
   )
+
+  const updateCandidate = useCallback(
+    (id: string, update: Partial<ReviewCandidate>) => {
+      setReviews((current) =>
+        current.map((candidate) =>
+          candidate.id === id ? { ...candidate, ...update } : candidate,
+        ),
+      )
+    },
+    [],
+  )
+
+  useEffect(() => {
+    if (pagedCandidates.length === 0) return
+    function handleKeyDown(event: KeyboardEvent) {
+      const target = event.target as HTMLElement | null
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'SELECT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable)
+      ) {
+        return
+      }
+      const key = event.key.toLowerCase()
+      const currentIndex = pagedCandidates.findIndex(
+        (item) => item.id === activeCandidateId,
+      )
+      if (key === 'arrowright' || key === 'j') {
+        event.preventDefault()
+        const nextIndex = Math.min(
+          pagedCandidates.length - 1,
+          currentIndex < 0 ? 0 : currentIndex + 1,
+        )
+        const next = pagedCandidates[nextIndex]
+        if (next) setActiveCandidateId(next.id)
+        return
+      }
+      if (key === 'arrowleft' || key === 'k') {
+        event.preventDefault()
+        const prevIndex = Math.max(0, currentIndex < 0 ? 0 : currentIndex - 1)
+        const prev = pagedCandidates[prevIndex]
+        if (prev) setActiveCandidateId(prev.id)
+        return
+      }
+      if (currentIndex < 0) return
+      const active = pagedCandidates[currentIndex]
+      if (!active || active.saved) return
+      if (key === 'a' || key === 'enter') {
+        event.preventDefault()
+        const used =
+          (existingNoteCounts.get(active.selectedLabel) ?? 0) +
+          (acceptedCounts.get(active.selectedLabel) ?? 0)
+        if (!active.accepted && used < CHARACTER_VARIANT_LIMIT && active.selectedLabel) {
+          updateCandidate(active.id, { accepted: true, rejected: false })
+        }
+        const next = pagedCandidates[Math.min(pagedCandidates.length - 1, currentIndex + 1)]
+        if (next) setActiveCandidateId(next.id)
+      } else if (key === 'r' || key === 'x') {
+        event.preventDefault()
+        updateCandidate(active.id, { rejected: true, accepted: false })
+        const next = pagedCandidates[currentIndex + 1] ?? pagedCandidates[currentIndex - 1]
+        setActiveCandidateId(next?.id ?? null)
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [pagedCandidates, activeCandidateId, existingNoteCounts, acceptedCounts, updateCandidate])
 
   async function loadFile(file: File) {
     setError('')
@@ -251,6 +381,8 @@ function NotesHarvestPage() {
     setPages([])
     setPageAnalyses([])
     setReviews([])
+    setReviewPage(0)
+    setActiveCandidateId(null)
     setIsRendering(true)
     setRenderProgress({ complete: 0, total: 0 })
     try {
@@ -275,14 +407,6 @@ function NotesHarvestPage() {
     if (file) void loadFile(file)
   }
 
-  function updateCandidate(id: string, update: Partial<ReviewCandidate>) {
-    setReviews((current) =>
-      current.map((candidate) =>
-        candidate.id === id ? { ...candidate, ...update } : candidate,
-      ),
-    )
-  }
-
   function acceptAllAboveThreshold() {
     setReviews((current) => {
       const accepted = new Map(existingNoteCounts)
@@ -299,12 +423,13 @@ function NotesHarvestPage() {
           candidate.rejected ||
           candidate.accepted ||
           candidate.saved ||
-          candidate.confidence < confidenceThreshold
+          candidate.confidence < confidenceThreshold ||
+          !candidate.selectedLabel
         ) {
           return candidate
         }
         const count = accepted.get(candidate.selectedLabel) ?? 0
-        if (count >= 40) return candidate
+        if (count >= CHARACTER_VARIANT_LIMIT) return candidate
         accepted.set(candidate.selectedLabel, count + 1)
         return { ...candidate, accepted: true }
       })
@@ -367,21 +492,33 @@ function NotesHarvestPage() {
         entries,
         capMb * 1024 * 1024,
       )
-      let markSaved = result.added
+      const savedIds = new Set<string>()
+      const remainingByLabel = new Map<string, number>()
+      for (const candidate of acceptedToSave) {
+        const remaining =
+          remainingByLabel.get(candidate.selectedLabel) ??
+          Math.max(
+            0,
+            CHARACTER_VARIANT_LIMIT -
+              (existingNoteCounts.get(candidate.selectedLabel) ?? 0),
+          )
+        if (remaining > 0) {
+          savedIds.add(candidate.id)
+          remainingByLabel.set(candidate.selectedLabel, remaining - 1)
+        }
+      }
       setReviews((current) =>
-        current.map((candidate) => {
-          if (!candidate.accepted || candidate.saved || markSaved <= 0) {
-            return candidate
-          }
-          markSaved -= 1
-          return { ...candidate, accepted: false, saved: true }
-        }),
+        current.map((candidate) =>
+          savedIds.has(candidate.id)
+            ? { ...candidate, accepted: false, saved: true }
+            : candidate,
+        ),
       )
       await refreshLibrary()
       setStatus(
         `Saved ${result.added} glyph${result.added === 1 ? '' : 's'} locally.${
           result.skippedAtCharacterLimit > 0
-            ? ` ${result.skippedAtCharacterLimit} skipped because a character already has 40 notes variants.`
+            ? ` ${result.skippedAtCharacterLimit} skipped because a character already has ${CHARACTER_VARIANT_LIMIT} notes variants.`
             : ''
         }`,
       )
@@ -413,6 +550,12 @@ function NotesHarvestPage() {
 
   const estimatedMb = estimatedBytes / (1024 * 1024)
   const capExceeded = estimatedBytes > capMb * 1024 * 1024
+  const lowConfidenceCount = reviews.filter(
+    (c) => !c.rejected && c.confidence < confidenceThreshold,
+  ).length
+  const ambiguousCount = reviews.filter(
+    (c) => !c.rejected && getAmbiguousSiblings(c.selectedLabel).length > 0,
+  ).length
 
   return (
     <section className="notes-harvest-page">
@@ -422,7 +565,7 @@ function NotesHarvestPage() {
           <h1>Harvest from notes</h1>
           <p>
             Extract blue-ink handwriting on this device, review each candidate,
-            then save only the samples you approve.
+            then save only the samples you approve. Nothing is uploaded.
           </p>
           <p>
             Printed diagrams, tables, equations, and non-blue content are not
@@ -584,7 +727,10 @@ function NotesHarvestPage() {
             <div>
               <p className="eyebrow">LOCAL REVIEW</p>
               <h2>Review candidate glyphs</h2>
-              <p>Choose the best label, accept useful samples, and reject noise. Auto-labels compare normalized 32 × 32 shapes and relative height.</p>
+              <p>
+                Click a card to select it, then use ←/→ (or j/k) to step, A to accept, R/X to reject.
+                Auto-labels compare normalized 32 × 32 shapes and relative height.
+              </p>
             </div>
             <div className="notes-bulk-accept">
               <label>
@@ -604,116 +750,221 @@ function NotesHarvestPage() {
             </div>
           </header>
 
+          <div className="notes-review-toolbar">
+            <div className="notes-filter-chips" role="group" aria-label="Filter candidates">
+              {(
+                [
+                  ['all', `All (${reviews.filter((c) => !c.rejected).length})`],
+                  ['pending', `Pending (${reviews.filter((c) => !c.rejected && !c.accepted && !c.saved).length})`],
+                  ['low-confidence', `Low confidence (${lowConfidenceCount})`],
+                  ['ambiguous', `Case-ambiguous (${ambiguousCount})`],
+                  ['accepted', `Accepted (${reviews.filter((c) => c.accepted || c.saved).length})`],
+                ] as const
+              ).map(([filterKey, label]) => (
+                <button
+                  key={filterKey}
+                  type="button"
+                  aria-pressed={reviewFilter === filterKey}
+                  onClick={() => {
+                    setReviewFilter(filterKey)
+                    setReviewPage(0)
+                    setActiveCandidateId(null)
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <label className="notes-char-filter">
+              Character
+              <select
+                value={characterFilter}
+                onChange={(event) => {
+                  setCharacterFilter(event.target.value)
+                  setReviewPage(0)
+                  setActiveCandidateId(null)
+                }}
+              >
+                <option value="">All characters</option>
+                {countLabels.map((label) => (
+                  <option key={label} value={label}>{label}</option>
+                ))}
+              </select>
+            </label>
+          </div>
+
           <div className="notes-accepted-counts">
             {countLabels.map((label) => {
               const count =
                 (existingNoteCounts.get(label) ?? 0) +
                 (acceptedCounts.get(label) ?? 0)
               return (
-                <span key={label} className={count >= 40 ? 'is-at-target' : ''}>
-                  <strong>{label}</strong> {count}/40
+                <span key={label} className={count >= CHARACTER_VARIANT_LIMIT ? 'is-at-target' : ''}>
+                  <strong>{label}</strong> {count}/{CHARACTER_VARIANT_LIMIT}
                 </span>
               )
             })}
           </div>
 
-          {groupedCandidates.map(({ label, candidates }) => (
-            <section className="notes-candidate-group" key={label}>
-              <header>
-                <h3>Predicted {label}</h3>
-                <span>{candidates.length} candidates</span>
-              </header>
-              <div className="notes-candidate-grid">
-                {candidates.map((candidate) => {
-                  const acceptedForLabel =
-                    (existingNoteCounts.get(candidate.selectedLabel) ?? 0) +
-                    (acceptedCounts.get(candidate.selectedLabel) ?? 0)
-                  return (
-                    <article
-                      className={`notes-candidate-card${candidate.accepted || candidate.saved ? ' is-accepted' : ''}`}
-                      key={candidate.id}
-                    >
-                      <BlobPreview
-                        blob={candidate.blob}
-                        alt={`Candidate from page ${candidate.pageNumber}, line ${candidate.lineNumber}`}
-                      />
-                      <div className="notes-candidate-meta">
-                        <strong>
-                          {candidate.predictions[0]?.label ?? 'Unmatched'}
-                          <span>{Math.round(candidate.confidence * 100)}% · margin {candidate.confidenceMargin.toFixed(3)}</span>
-                        </strong>
-                        <span>
-                          Page {candidate.pageNumber} · line {candidate.lineNumber} · {candidate.widthMm.toFixed(1)} × {candidate.heightMm.toFixed(1)} mm
-                        </span>
-                        <span>
-                          Top 3: {candidate.predictions.map((item) => `${item.label} ${item.distance.toFixed(3)}`).join(' · ') || 'No labeled stencil references'}
-                        </span>
-                      </div>
-                      <label className="notes-label-picker">
-                        Label
-                        <select
-                          value={candidate.selectedLabel}
-                          onChange={(event) =>
-                            updateCandidate(candidate.id, {
-                              selectedLabel: event.currentTarget.value,
-                            })
-                          }
+          {filteredCandidates.length === 0 ? (
+            <p className="notes-harvest-status">No candidates match this filter.</p>
+          ) : (
+            <>
+              {totalPages > 1 && (
+                <div className="notes-pagination">
+                  <button
+                    type="button"
+                    disabled={safeReviewPage === 0}
+                    onClick={() => {
+                      setReviewPage((p) => Math.max(0, p - 1))
+                      setActiveCandidateId(null)
+                    }}
+                  >
+                    Previous
+                  </button>
+                  <span>
+                    Page {safeReviewPage + 1} of {totalPages} · showing{' '}
+                    {safeReviewPage * PAGE_SIZE + 1}–
+                    {Math.min(filteredCandidates.length, (safeReviewPage + 1) * PAGE_SIZE)} of{' '}
+                    {filteredCandidates.length}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={safeReviewPage >= totalPages - 1}
+                    onClick={() => {
+                      setReviewPage((p) => Math.min(totalPages - 1, p + 1))
+                      setActiveCandidateId(null)
+                    }}
+                  >
+                    Next
+                  </button>
+                </div>
+              )}
+
+              {groupedPagedCandidates.map(([label, candidates]) => (
+                <section className="notes-candidate-group" key={label}>
+                  <header>
+                    <h3>Label {label}</h3>
+                    <span>{candidates.length} on this page</span>
+                  </header>
+                  <div className="notes-candidate-grid">
+                    {candidates.map((candidate) => {
+                      const acceptedForLabel =
+                        (existingNoteCounts.get(candidate.selectedLabel) ?? 0) +
+                        (acceptedCounts.get(candidate.selectedLabel) ?? 0)
+                      const siblings = getAmbiguousSiblings(candidate.selectedLabel)
+                      const isActive = activeCandidateId === candidate.id
+                      return (
+                        <article
+                          className={`notes-candidate-card${candidate.accepted || candidate.saved ? ' is-accepted' : ''}${isActive ? ' is-active' : ''}`}
+                          key={candidate.id}
+                          onClick={() => setActiveCandidateId(candidate.id)}
                         >
-                          {candidate.predictions.map((prediction) => (
-                            <option key={`pred-${prediction.label}`} value={prediction.label}>
-                              {prediction.label} · {prediction.distance.toFixed(3)}
-                            </option>
-                          ))}
-                          {labelOptions
-                            .filter(
-                              (option) =>
-                                !candidate.predictions.some(
-                                  (prediction) => prediction.label === option,
-                                ),
-                            )
-                            .map((option) => (
-                              <option key={option} value={option}>{option}</option>
-                            ))}
-                        </select>
-                      </label>
-                      <div className="notes-candidate-actions">
-                        <button
-                          type="button"
-                          disabled={
-                            candidate.accepted ||
-                            candidate.saved ||
-                            acceptedForLabel >= 40 ||
-                            !candidate.selectedLabel
-                          }
-                          onClick={() =>
-                            updateCandidate(candidate.id, {
-                              accepted: true,
-                              rejected: false,
-                            })
-                          }
-                        >
-                          {candidate.saved ? 'Saved' : candidate.accepted ? 'Accepted' : 'Accept'}
-                        </button>
-                        <button
-                          type="button"
-                          className="notes-reject-button"
-                          disabled={candidate.saved}
-                          onClick={() =>
-                            updateCandidate(candidate.id, {
-                              rejected: true,
-                              accepted: false,
-                            })
-                          }
-                        >
-                          Reject
-                        </button>
-                      </div>
-                    </article>
-                  )
-                })}
-              </div>
-            </section>
-          ))}
+                          <BlobPreview
+                            blob={candidate.blob}
+                            alt={`Candidate from page ${candidate.pageNumber}, line ${candidate.lineNumber}`}
+                          />
+                          <div className="notes-candidate-meta">
+                            <strong>
+                              {candidate.selectedLabel || 'Unmatched'}
+                              <span>{Math.round(candidate.confidence * 100)}% · margin {candidate.confidenceMargin.toFixed(3)}</span>
+                            </strong>
+                            <span>
+                              P{candidate.pageNumber} · L{candidate.lineNumber} · {candidate.positionInWord} · {candidate.widthMm.toFixed(1)}×{candidate.heightMm.toFixed(1)}mm
+                            </span>
+                            <span>
+                              Top 3: {candidate.predictions.map((item) => `${item.label} ${item.distance.toFixed(3)}`).join(' · ') || 'No stencil references'}
+                            </span>
+                          </div>
+                          {siblings.length > 0 && (
+                            <div className="notes-ambiguous-row">
+                              <span>Ambiguous:</span>
+                              {siblings.map((sibling) => (
+                                <button
+                                  key={sibling}
+                                  type="button"
+                                  aria-pressed={candidate.selectedLabel === sibling}
+                                  onClick={(event) => {
+                                    event.stopPropagation()
+                                    updateCandidate(candidate.id, {
+                                      selectedLabel: sibling,
+                                    })
+                                  }}
+                                >
+                                  {sibling}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                          <label className="notes-label-picker">
+                            Label
+                            <select
+                              value={candidate.selectedLabel}
+                              onChange={(event) =>
+                                updateCandidate(candidate.id, {
+                                  selectedLabel: event.currentTarget.value,
+                                })
+                              }
+                            >
+                              {candidate.predictions.map((prediction) => (
+                                <option key={`pred-${prediction.label}`} value={prediction.label}>
+                                  {prediction.label} · {prediction.distance.toFixed(3)}
+                                </option>
+                              ))}
+                              {labelOptions
+                                .filter(
+                                  (option) =>
+                                    !candidate.predictions.some(
+                                      (prediction) => prediction.label === option,
+                                    ),
+                                )
+                                .map((option) => (
+                                  <option key={option} value={option}>{option}</option>
+                                ))}
+                            </select>
+                          </label>
+                          <div className="notes-candidate-actions">
+                            <button
+                              type="button"
+                              disabled={
+                                candidate.accepted ||
+                                candidate.saved ||
+                                acceptedForLabel >= CHARACTER_VARIANT_LIMIT ||
+                                !candidate.selectedLabel
+                              }
+                              onClick={(event) => {
+                                event.stopPropagation()
+                                updateCandidate(candidate.id, {
+                                  accepted: true,
+                                  rejected: false,
+                                })
+                              }}
+                            >
+                              {candidate.saved ? 'Saved' : candidate.accepted ? 'Accepted' : 'Accept'}
+                            </button>
+                            <button
+                              type="button"
+                              className="notes-reject-button"
+                              disabled={candidate.saved}
+                              onClick={(event) => {
+                                event.stopPropagation()
+                                updateCandidate(candidate.id, {
+                                  rejected: true,
+                                  accepted: false,
+                                })
+                              }}
+                            >
+                              Reject
+                            </button>
+                          </div>
+                        </article>
+                      )
+                    })}
+                  </div>
+                </section>
+              ))}
+            </>
+          )}
 
           <footer className="notes-save-footer">
             <span>

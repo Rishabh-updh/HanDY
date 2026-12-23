@@ -332,6 +332,126 @@
   background: #f7faf7;
 }
 
+.notes-candidate-card.is-active {
+  border-color: #4a6478;
+  box-shadow: 0 0 0 2px #4a647830;
+}
+
+.notes-review-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.notes-filter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.notes-filter-chips button {
+  min-height: 30px;
+  padding: 0 11px;
+  border: 1px solid #e2e2e7;
+  border-radius: 999px;
+  background: #fff;
+  color: #5a5a62;
+  font: inherit;
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.notes-filter-chips button[aria-pressed='true'] {
+  border-color: #1d1d1f;
+  background: #1d1d1f;
+  color: #fff;
+}
+
+.notes-char-filter {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: #77777e;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.notes-char-filter select {
+  min-height: 30px;
+  padding: 0 8px;
+  border: 1px solid #dfdfe4;
+  border-radius: 6px;
+  background: #fff;
+  color: #35353a;
+  font: inherit;
+  font-size: 11px;
+}
+
+.notes-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 10px 0 16px;
+  padding: 8px 12px;
+  border: 1px solid #ececf0;
+  border-radius: 8px;
+  background: #fafafa;
+  color: #66666e;
+  font-size: 11px;
+}
+
+.notes-pagination button {
+  min-height: 28px;
+  padding: 0 12px;
+  border: 1px solid #dcdce2;
+  border-radius: 6px;
+  background: #fff;
+  color: #303035;
+  font: inherit;
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.notes-pagination button:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.notes-ambiguous-row {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 9px;
+  color: #8a5e1a;
+}
+
+.notes-ambiguous-row button {
+  min-width: 24px;
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid #e7d4a8;
+  border-radius: 5px;
+  background: #fff9eb;
+  color: #6d4a11;
+  font: inherit;
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.notes-ambiguous-row button[aria-pressed='true'] {
+  border-color: #8a5e1a;
+  background: #8a5e1a;
+  color: #fff;
+}
+
 .notes-candidate-card > img {
   width: 58px;
   height: 58px;

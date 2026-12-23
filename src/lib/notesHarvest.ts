@@ -798,7 +798,7 @@ async function analyzePage(
       const ordered = [...line.candidates].sort(
         (left, right) => left.left - right.left,
       )
-      const neighborThreshold = line.xHeightMm * 0.8
+      const neighborThreshold = line.xHeightMm * page.pixelsPerMm * 0.8
       for (const [index, candidate] of ordered.entries()) {
         const leftNeighbor = ordered[index - 1]
         const rightNeighbor = ordered[index + 1]
