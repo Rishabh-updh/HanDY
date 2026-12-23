@@ -48,7 +48,39 @@ root `samples/Stencils/` and `samples/Variant_Sheets/` folders. In `npm run
 dev`, use **Load from samples folder** to load the first two naturally sorted
 files from each folder into the two stencil and two variant sheet slots.
 The loader is development-only; it is unavailable in production builds, and
-sample images are not bundled with the app.
+local sample files are not bundled with the app.
+
+### Harvesting handwriting from notes
+
+The development-only **05 · Harvest** page accepts local PDF, PNG, JPEG, and
+WebP notes. PDF pages are rendered sequentially at 300 dpi. Raster images are
+kept at their original pixel dimensions and interpreted at 300 dpi because
+image files do not provide a reliable physical scale. Tune the blue hue,
+saturation, and darkness mask; inspect the per-page mask preview; then review,
+relabel, accept, or reject candidates before saving. Candidate labels are
+nearest-neighbour comparisons with the saved stencil glyphs, using normalized
+32 × 32 shapes and relative height. This is a review aid, not AI or automatic
+transcription. Up to 40 notes variants per character are saved with source
+page, line, order, word position, and neighbour labels. Notes variants are
+included in library backups and can be filtered or deleted in **04 · Library**.
+
+All rendering, masking, comparison, and storage happen in the browser. Notes
+files and their page images are not uploaded or copied into the production
+build. The notes directory is optional and git-ignored: place local PDFs and
+JPG, JPEG, PNG, or WebP images in `samples/Notes/`, then choose one from the
+sample selector on the Harvest page while running `npm run dev`. The
+development middleware permits only those file types and the three sample
+folders. Raster note images are assumed to be 300 dpi; use cropped, flat
+scans for meaningful millimetre measurements. Diagram-sized candidates and
+components smaller than 1.2 mm are filtered, so this is not a document
+reconstruction tool. Tables, equations, diagrams, and non-blue annotations are
+not converted into glyphs. The current renderer intentionally continues to
+use stencil glyphs only; harvested notes variants remain in the library for
+review and future work.
+
+The Library shows an approximate IndexedDB usage and a local storage-cap
+setting (50–2,000 MB). The estimate includes saved scan pages and glyph blobs;
+it is a browser-side estimate, not a reservation of disk space.
 
 ## Text to handwriting
 

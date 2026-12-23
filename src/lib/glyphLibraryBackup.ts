@@ -7,6 +7,13 @@ type DatasetSample = {
   label?: unknown
   variant?: unknown
   pageIndex?: unknown
+  source?: unknown
+  sourcePage?: unknown
+  sourceLine?: unknown
+  indexInLine?: unknown
+  positionInWord?: unknown
+  leftNeighborLabel?: unknown
+  rightNeighborLabel?: unknown
   row?: unknown
   column?: unknown
   widthMm?: unknown
@@ -60,6 +67,13 @@ export async function createGlyphLibraryBackup(glyphs: ExtractedGlyph[]) {
       label: glyph.label,
       variant: glyph.variant ?? 1,
       pageIndex: glyph.pageIndex,
+      source: glyph.source ?? 'stencil',
+      sourcePage: glyph.sourcePage,
+      sourceLine: glyph.sourceLine,
+      indexInLine: glyph.indexInLine,
+      positionInWord: glyph.positionInWord,
+      leftNeighborLabel: glyph.leftNeighborLabel,
+      rightNeighborLabel: glyph.rightNeighborLabel,
       row: glyph.row,
       column: glyph.column,
       widthMm: glyph.wMm,
@@ -74,7 +88,7 @@ export async function createGlyphLibraryBackup(glyphs: ExtractedGlyph[]) {
     })),
   )
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     exportedAt: new Date().toISOString(),
     source: 'HanDY local glyph library',
     sampleCount: samples.length,
@@ -104,7 +118,9 @@ export async function parseGlyphLibraryBackup(file: File) {
   }
   if (
     !isRecord(backup) ||
-    (backup.schemaVersion !== 1 && backup.schemaVersion !== 2) ||
+    (backup.schemaVersion !== 1 &&
+      backup.schemaVersion !== 2 &&
+      backup.schemaVersion !== 3) ||
     !Array.isArray(backup.samples)
   ) {
     throw new Error('This file is not a supported HanDY glyph library backup.')
@@ -118,7 +134,10 @@ export async function parseGlyphLibraryBackup(file: File) {
     const char = sample.character
     const label = sample.label
     const variant = finiteNumber(sample.variant, 1)
-    const pageIndex = finiteNumber(sample.pageIndex)
+    const rawPageIndex = sample.pageIndex
+    const pageIndex =
+      rawPageIndex === 'notes' ? 'notes' : finiteNumber(rawPageIndex)
+    const source = sample.source === 'notes' ? 'notes' : 'stencil'
     const widthMm = finiteNumber(sample.widthMm)
     const heightMm = finiteNumber(sample.heightMm)
     const offsetBelowBaselineMm = finiteNumber(sample.baselineOffsetMm)
@@ -126,11 +145,17 @@ export async function parseGlyphLibraryBackup(file: File) {
       typeof char !== 'string' ||
       char.length === 0 ||
       typeof label !== 'string' ||
+      (sample.source !== undefined &&
+        sample.source !== 'stencil' &&
+        sample.source !== 'notes') ||
       variant === undefined ||
       variant < 1 ||
       !Number.isInteger(variant) ||
       pageIndex === undefined ||
-      !SCAN_PAGE_INDICES.includes(pageIndex as PageIndex) ||
+      (pageIndex !== 'notes' &&
+        !SCAN_PAGE_INDICES.includes(pageIndex as PageIndex)) ||
+      (source === 'notes' && pageIndex !== 'notes') ||
+      (source === 'stencil' && pageIndex === 'notes') ||
       widthMm === undefined ||
       widthMm < 0 ||
       heightMm === undefined ||
@@ -144,6 +169,15 @@ export async function parseGlyphLibraryBackup(file: File) {
     const column = finiteNumber(sample.column, 0)
     const leftPadMm = finiteNumber(sample.leftPadMm, 0)
     const inkAreaPx = finiteNumber(sample.inkAreaPx, 0)
+    const sourcePage = finiteNumber(sample.sourcePage)
+    const sourceLine = finiteNumber(sample.sourceLine)
+    const indexInLine = finiteNumber(sample.indexInLine)
+    const positionInWord =
+      sample.positionInWord === 'start' ||
+      sample.positionInWord === 'middle' ||
+      sample.positionInWord === 'end'
+        ? sample.positionInWord
+        : undefined
     if (
       row === undefined ||
       column === undefined ||
@@ -152,18 +186,48 @@ export async function parseGlyphLibraryBackup(file: File) {
     ) {
       throw new Error(`Glyph sample ${index + 1} has invalid dimensions.`)
     }
+    if (
+      source === 'notes' &&
+      (sourcePage === undefined ||
+        sourcePage < 1 ||
+        !Number.isInteger(sourcePage) ||
+        sourceLine === undefined ||
+        sourceLine < 1 ||
+        !Number.isInteger(sourceLine) ||
+        indexInLine === undefined ||
+        indexInLine < 1 ||
+        !Number.isInteger(indexInLine) ||
+        positionInWord === undefined)
+    ) {
+      throw new Error(`Glyph sample ${index + 1} has invalid notes provenance.`)
+    }
 
     return {
       id:
         typeof sample.id === 'string'
           ? sample.id
           : `import:${crypto.randomUUID()}`,
-      pageIndex: pageIndex as PageIndex,
+      pageIndex: pageIndex === 'notes' ? 'notes' : (pageIndex as PageIndex),
       row,
       column,
       char,
       label,
       variant,
+      source,
+      ...(source === 'notes'
+        ? {
+            sourcePage,
+            sourceLine,
+            indexInLine,
+            positionInWord,
+            ...(typeof sample.leftNeighborLabel === 'string'
+              ? { leftNeighborLabel: sample.leftNeighborLabel }
+              : {}),
+            ...(typeof sample.rightNeighborLabel === 'string'
+              ? { rightNeighborLabel: sample.rightNeighborLabel }
+              : {}),
+          }
+        : {}),
       blob: decodeImageData(sample.imageDataUrl, sample.mimeType),
       wMm: widthMm,
       hMm: heightMm,

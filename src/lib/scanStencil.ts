@@ -29,12 +29,19 @@ export type PreparedPage = {
 
 export type ExtractedGlyph = {
   id: string
-  pageIndex: PageIndex
+  pageIndex: PageIndex | 'notes'
   row: number
   column: number
   char: string
   label: string
   variant?: number
+  source?: 'stencil' | 'notes'
+  sourcePage?: number
+  sourceLine?: number
+  indexInLine?: number
+  positionInWord?: 'start' | 'middle' | 'end'
+  leftNeighborLabel?: string
+  rightNeighborLabel?: string
   blob: Blob
   wMm: number
   hMm: number

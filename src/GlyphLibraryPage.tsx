@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   deleteStoredGlyph,
+  estimateIndexedDbBytes,
+  getGlyphStorageCapMb,
   loadAllStoredGlyphs,
   mergeStoredGlyphs,
+  setGlyphStorageCapMb,
 } from './lib/glyphDatabase'
 import {
   createGlyphLibraryBackup,
@@ -206,19 +209,28 @@ function blobAsDataUrl(blob: Blob) {
 
 function GlyphLibraryPage() {
   const [glyphs, setGlyphs] = useState<ExtractedGlyph[]>([])
+  const [sourceFilter, setSourceFilter] = useState<'all' | 'stencil' | 'notes'>('all')
   const [isLoading, setIsLoading] = useState(true)
   const [deletingId, setDeletingId] = useState('')
   const [error, setError] = useState('')
   const [exportMessage, setExportMessage] = useState('')
   const [isExporting, setIsExporting] = useState(false)
+  const [storageBytes, setStorageBytes] = useState(0)
+  const [storageCapMb, setStorageCapMb] = useState(500)
   const backupInputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     let active = true
-    void loadAllStoredGlyphs()
-      .then((storedGlyphs) => {
+    void Promise.all([
+      loadAllStoredGlyphs(),
+      estimateIndexedDbBytes(),
+      Promise.resolve().then(() => getGlyphStorageCapMb()),
+    ])
+      .then(([storedGlyphs, size, capMb]) => {
         if (active) {
           setGlyphs(storedGlyphs.filter((glyph) => !glyph.missing))
+          setStorageBytes(size)
+          setStorageCapMb(capMb)
         }
       })
       .catch((loadError: unknown) => {
@@ -241,7 +253,10 @@ function GlyphLibraryPage() {
 
   const groups = useMemo(() => {
     const grouped = new Map<string, ExtractedGlyph[]>()
-    for (const glyph of glyphs) {
+    for (const glyph of glyphs.filter(
+      (item) =>
+        sourceFilter === 'all' || (item.source ?? 'stencil') === sourceFilter,
+    )) {
       const variants = grouped.get(glyph.char) ?? []
       variants.push(glyph)
       grouped.set(glyph.char, variants)
@@ -254,10 +269,14 @@ function GlyphLibraryPage() {
           (left, right) => (left.variant ?? 1) - (right.variant ?? 1),
         ),
       }))
-  }, [glyphs])
+  }, [glyphs, sourceFilter])
 
   const readiness = useMemo(() => {
-    const labels = new Set(glyphs.map((glyph) => glyph.label))
+    const labels = new Set(
+      glyphs
+        .filter((glyph) => (glyph.source ?? 'stencil') === 'stencil')
+        .map((glyph) => glyph.label),
+    )
     const standardSlots = STENCIL_LAYOUT.grid.writingZones
     const variantSlots = STENCIL_LAYOUT.variantSheets.writingZones
     const standardCaptured = standardSlots.filter((slot) => labels.has(slot.label)).length
@@ -290,6 +309,7 @@ function GlyphLibraryPage() {
     try {
       await deleteStoredGlyph(glyph.id)
       setGlyphs((current) => current.filter((item) => item.id !== glyph.id))
+      setStorageBytes(await estimateIndexedDbBytes())
     } catch (deleteError) {
       setError(
         deleteError instanceof Error
@@ -401,6 +421,7 @@ function GlyphLibraryPage() {
       )
       const updatedGlyphs = await loadAllStoredGlyphs()
       setGlyphs(updatedGlyphs.filter((glyph) => !glyph.missing))
+      setStorageBytes(await estimateIndexedDbBytes())
       setExportMessage(
         `Imported ${result.added} new glyphs; replaced ${result.replaced}; kept ${result.skipped} existing conflicts.`,
       )
@@ -412,6 +433,19 @@ function GlyphLibraryPage() {
       )
     } finally {
       setIsExporting(false)
+    }
+  }
+
+  function updateStorageCap(value: number) {
+    setStorageCapMb(value)
+    try {
+      setGlyphStorageCapMb(value)
+    } catch (storageError) {
+      setError(
+        storageError instanceof Error
+          ? storageError.message
+          : 'Could not save the storage cap.',
+      )
     }
   }
 
@@ -431,6 +465,26 @@ function GlyphLibraryPage() {
       </header>
 
       {error && <p className="glyph-library-error" role="alert">{error}</p>}
+
+      <section className="glyph-storage-settings" aria-label="Local glyph storage">
+        <div>
+          <strong>Approximate IndexedDB usage</strong>
+          <span>
+            {(storageBytes / (1024 * 1024)).toFixed(1)} MB used · {storageCapMb} MB cap
+          </span>
+        </div>
+        <label>
+          Storage cap · {storageCapMb} MB
+          <input
+            type="range"
+            min="50"
+            max="2000"
+            step="50"
+            value={storageCapMb}
+            onChange={(event) => updateStorageCap(Number(event.currentTarget.value))}
+          />
+        </label>
+      </section>
 
       {!isLoading && (
         <section className="glyph-readiness" aria-labelledby="glyph-readiness-title">
@@ -515,18 +569,57 @@ function GlyphLibraryPage() {
 
       {isLoading ? (
         <div className="glyph-library-empty">Loading your saved glyphs…</div>
-      ) : groups.length === 0 ? (
+      ) : (
+        <div className="glyph-source-filter">
+          <label>
+            Show source
+            <select
+              value={sourceFilter}
+              onChange={(event) => {
+                const value = event.currentTarget.value
+                if (value === 'all' || value === 'stencil' || value === 'notes') {
+                  setSourceFilter(value)
+                }
+              }}
+            >
+              <option value="all">All glyphs</option>
+              <option value="stencil">Stencil</option>
+              <option value="notes">Notes</option>
+            </select>
+          </label>
+          <span>
+            {groups.reduce((total, group) => total + group.variants.length, 0)} visible variants
+          </span>
+        </div>
+      )}
+
+      {isLoading ? null : groups.length === 0 ? (
         <div className="glyph-library-empty">
           <strong>No handwriting saved yet.</strong>
-          <span>Scan a stencil sheet to add glyphs and their variants here.</span>
+          <span>
+            {sourceFilter === 'notes'
+              ? 'No notes glyphs are saved yet. Open Harvest from notes in development to review local pages.'
+              : 'Scan a stencil sheet to add glyphs and their variants here.'}
+          </span>
         </div>
       ) : (
         <div className="glyph-character-groups">
           {groups.map(({ character, variants }) => {
             const medianHeightMm = median(variants.map((glyph) => glyph.hMm))
+            const stencilCount = glyphs.filter(
+              (glyph) =>
+                glyph.char === character &&
+                (glyph.source ?? 'stencil') === 'stencil',
+            ).length
+            const notesCount = glyphs.filter(
+              (glyph) => glyph.char === character && glyph.source === 'notes',
+            ).length
             return (
               <section className="glyph-character-group" key={character}>
-                <h2>{character === ' ' ? 'Space' : character}</h2>
+                <h2>
+                  {character === ' ' ? 'Space' : character}
+                  <small>{stencilCount} stencil · {notesCount} notes</small>
+                </h2>
                 <div className="library-variant-grid">
                   {variants.map((glyph) => {
                     const heightDeviationPct =
@@ -546,6 +639,11 @@ function GlyphLibraryPage() {
                           <strong>{glyph.label}</strong>
                           <span>
                             {glyph.wMm.toFixed(1)} × {glyph.hMm.toFixed(1)} mm
+                          </span>
+                          <span>
+                            {(glyph.source ?? 'stencil') === 'notes'
+                              ? `Notes · page ${glyph.sourcePage ?? '—'}, line ${glyph.sourceLine ?? '—'}`
+                              : 'Stencil'}
                           </span>
                         </div>
                         <button

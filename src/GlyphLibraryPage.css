@@ -46,6 +46,68 @@
   font-size: 11px;
 }
 
+.glyph-storage-settings {
+  margin-bottom: 22px;
+  padding: 13px 15px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 20px;
+  border: 1px solid #e8e8ec;
+  border-radius: 9px;
+  background: #fff;
+}
+
+.glyph-storage-settings > div,
+.glyph-storage-settings label {
+  display: grid;
+  gap: 5px;
+}
+
+.glyph-storage-settings strong {
+  color: #4a4a50;
+  font-size: 11px;
+}
+
+.glyph-storage-settings span,
+.glyph-storage-settings label {
+  color: #85858b;
+  font-size: 9px;
+}
+
+.glyph-storage-settings label {
+  min-width: min(300px, 45%);
+}
+
+.glyph-storage-settings input {
+  accent-color: #547f67;
+}
+
+.glyph-source-filter {
+  margin: 0 0 14px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: #85858b;
+  font-size: 10px;
+}
+
+.glyph-source-filter label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.glyph-source-filter select {
+  min-height: 31px;
+  padding: 0 9px;
+  border: 1px solid #e4e4e9;
+  border-radius: 6px;
+  background: white;
+  color: #4a4a50;
+  font: inherit;
+}
+
 .glyph-readiness {
   margin: 0 0 22px;
   padding: 18px;
@@ -183,16 +245,19 @@
 }
 
 .glyph-character-group h2 {
-  width: 35px;
-  height: 35px;
   margin: 0 0 13px;
-  display: grid;
-  place-items: center;
-  border-radius: 8px;
-  background: #f0f0f3;
+  display: flex;
+  align-items: center;
+  gap: 10px;
   color: #323237;
   font-size: 17px;
   font-weight: 600;
+}
+
+.glyph-character-group h2 small {
+  color: #929299;
+  font-size: 9px;
+  font-weight: 400;
 }
 
 .library-variant-grid {
@@ -323,5 +388,14 @@
     align-items: flex-start;
     flex-direction: column;
     gap: 14px;
+  }
+
+  .glyph-storage-settings {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .glyph-storage-settings label {
+    min-width: 100%;
   }
 }

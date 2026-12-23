@@ -1,15 +1,19 @@
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
 import ScannerPage from './ScannerPage'
 import GlyphLibraryPage from './GlyphLibraryPage'
 import { STENCIL_LAYOUT } from './stencilLayout'
 import WriterPage from './WriterPage'
 import './App.css'
 
+const NotesHarvestPage = import.meta.env.DEV
+  ? lazy(() => import('./NotesHarvestPage'))
+  : null
+
 type DownloadAction = 'stencil' | 'variants'
 
 function App() {
   const [activeView, setActiveView] = useState<
-    'stencil' | 'scanner' | 'writer' | 'library'
+    'stencil' | 'scanner' | 'writer' | 'library' | 'harvest'
   >('stencil')
   const [previewPage, setPreviewPage] = useState(0)
   const [downloadAction, setDownloadAction] = useState<DownloadAction | null>(null)
@@ -97,6 +101,15 @@ function App() {
           >
             04 · Library
           </button>
+          {import.meta.env.DEV && (
+            <button
+              type="button"
+              aria-pressed={activeView === 'harvest'}
+              onClick={() => setActiveView('harvest')}
+            >
+              05 · Harvest
+            </button>
+          )}
         </nav>
       </header>
 
@@ -306,6 +319,10 @@ function App() {
             <span className="footer-index">H · 003</span>
           </footer>
         </>
+      ) : import.meta.env.DEV && activeView === 'harvest' && NotesHarvestPage ? (
+        <Suspense fallback={<div className="glyph-library-empty">Loading notes harvester…</div>}>
+          <NotesHarvestPage />
+        </Suspense>
       ) : (
         <>
           <GlyphLibraryPage />

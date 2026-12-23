@@ -399,11 +399,14 @@ function WriterPage() {
       void loadAllStoredGlyphs()
         .then((storedGlyphs) => {
           if (!active) return
-          if (storedGlyphs.length === 0) {
+          const renderGlyphs = storedGlyphs.filter(
+            (glyph) => (glyph.source ?? 'stencil') === 'stencil',
+          )
+          if (renderGlyphs.length === 0) {
             setGlyphMetrics(null)
             setGlyphMetricsError('')
           }
-          setGlyphs(storedGlyphs)
+          setGlyphs(renderGlyphs)
           setGlyphLoadError('')
           setGlyphsLoaded(true)
         })

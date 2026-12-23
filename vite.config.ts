@@ -4,13 +4,19 @@ import { readdir, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { defineConfig, type Plugin } from 'vite'
 
-const SAMPLE_FOLDERS = ['Stencils', 'Variant_Sheets'] as const
-const SAMPLE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp'])
+const SAMPLE_FOLDERS = ['Stencils', 'Variant_Sheets', 'Notes'] as const
+const IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp'])
+const NOTES_EXTENSIONS = new Set([...IMAGE_EXTENSIONS, '.pdf'])
 const SAMPLE_CONTENT_TYPES: Record<string, string> = {
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
   '.png': 'image/png',
   '.webp': 'image/webp',
+  '.pdf': 'application/pdf',
+}
+
+function extensionsForFolder(folder: string) {
+  return folder === 'Notes' ? NOTES_EXTENSIONS : IMAGE_EXTENSIONS
 }
 
 function isWithinDirectory(directory: string, candidate: string) {
@@ -54,7 +60,7 @@ async function listSampleFiles(samplesRoot: string, folder: string) {
       .filter(
         (entry) =>
           entry.isFile() &&
-          SAMPLE_EXTENSIONS.has(path.extname(entry.name).toLowerCase()),
+          extensionsForFolder(folder).has(path.extname(entry.name).toLowerCase()),
       )
       .map(async (entry) => {
         const resolvedPath = await realpath(path.join(folderPath, entry.name))
@@ -103,17 +109,18 @@ function samplesDevPlugin(): Plugin {
               throw new Error('Samples folder not found.')
             }
             response.setHeader('Content-Type', 'application/json; charset=utf-8')
-            response.end(JSON.stringify({ stencils: [], variants: [] }))
+            response.end(JSON.stringify({ stencils: [], variants: [], notes: [] }))
             return
           }
 
           if (url.pathname === '/__samples/list') {
-            const [stencils, variants] = await Promise.all([
+            const [stencils, variants, notes] = await Promise.all([
               listSampleFiles(samplesRoot, SAMPLE_FOLDERS[0]),
               listSampleFiles(samplesRoot, SAMPLE_FOLDERS[1]),
+              listSampleFiles(samplesRoot, SAMPLE_FOLDERS[2]),
             ])
             response.setHeader('Content-Type', 'application/json; charset=utf-8')
-            response.end(JSON.stringify({ stencils, variants }))
+            response.end(JSON.stringify({ stencils, variants, notes }))
             return
           }
 
@@ -172,7 +179,7 @@ function samplesDevPlugin(): Plugin {
           if (
             !isWithinDirectory(samplesRoot, resolvedFile) ||
             !fileStat.isFile() ||
-            !SAMPLE_EXTENSIONS.has(extension)
+            !extensionsForFolder(folder).has(extension)
           ) {
             response.statusCode = 404
             response.end()
