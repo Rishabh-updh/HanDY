@@ -1168,6 +1168,103 @@ function WriterPage() {
             spellCheck={false}
           />
 
+          <div className="writer-quick-controls">
+            <div className="writer-control-grid">
+              <label className="writer-select-control">
+                <span className="writer-control-label">Paper</span>
+                <select
+                  value={settings.paper}
+                  onChange={(event) => {
+                    const value = event.currentTarget.value
+                    const nextPaper: HandwritingSettings['paper'] =
+                      value === 'plain' || value === 'grid' ? value : 'ruled'
+                    setSettings((current) => ({
+                      ...current,
+                      paper: nextPaper,
+                      lineSpacingMm:
+                        nextPaper === 'grid'
+                          ? current.gridSizeMm
+                          : current.paper === 'grid'
+                            ? 8
+                            : current.lineSpacingMm,
+                    }))
+                  }}
+                >
+                  <option value="ruled">Ruled</option>
+                  <option value="grid">Grid ({settings.gridSizeMm} mm)</option>
+                  <option value="plain">Plain white</option>
+                </select>
+              </label>
+              <label className="writer-select-control">
+                <span className="writer-control-label">Pen</span>
+                <select
+                  value={settings.penPaper.preset}
+                  onChange={(event) => {
+                    const preset = event.currentTarget.value as PenPreset
+                    setSettings((current) => ({
+                      ...current,
+                      penPaper: {
+                        ...current.penPaper,
+                        enabled: true,
+                        preset,
+                        lineWidthMm: PEN_PRESETS[preset].lineWidthMm,
+                        widthVariation: {
+                          ...current.penPaper.widthVariation,
+                          strength: PEN_PRESETS[preset].widthVariationStrength,
+                        },
+                      },
+                    }))
+                  }}
+                >
+                  {(Object.keys(PEN_PRESETS) as PenPreset[]).map((preset) => (
+                    <option key={preset} value={preset}>
+                      {preset}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="writer-select-control writer-quick-span">
+                <span className="writer-control-label">Source mix</span>
+                <select
+                  value={settings.sourceMix}
+                  onChange={(event) =>
+                    updateSetting(
+                      'sourceMix',
+                      event.currentTarget.value as GlyphSourceMix,
+                    )
+                  }
+                >
+                  <option value="blended">Blended (stencil + notes)</option>
+                  <option value="stencil">Stencil only</option>
+                  <option value="notes">Notes only (stencil fallback)</option>
+                </select>
+              </label>
+            </div>
+            <div className="writer-quick-style-row">
+              <span className="writer-control-label">Style</span>
+              <div className="realism-preset-row" role="group" aria-label="Style preset">
+                {(Object.keys(realismPresets) as RealismPreset[]).map((preset) => (
+                  <button
+                    type="button"
+                    key={preset}
+                    aria-pressed={activePreset === preset}
+                    onClick={() => applyPreset(preset)}
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <button className="reseed-button" type="button" onClick={reseed}>
+              <svg aria-hidden="true" viewBox="0 0 20 20" fill="none">
+                <path d="M16.5 8A6.5 6.5 0 0 0 5 4.5L3.5 6M3.5 6V2.8M3.5 6h3.2M3.5 12A6.5 6.5 0 0 0 15 15.5l1.5-1.5m0 0v3.2m0-3.2h-3.2" />
+              </svg>
+              Reseed
+            </button>
+          </div>
+
+          <details className="writer-advanced-controls">
+            <summary>Advanced settings</summary>
           <fieldset className="writer-fieldset diagram-fieldset">
             <legend>Document diagrams</legend>
             <label className="diagram-insert-position">
@@ -1291,31 +1388,6 @@ function WriterPage() {
           </fieldset>
 
           <div className="writer-control-grid">
-            <label className="writer-select-control">
-              <span className="writer-control-label">Paper</span>
-              <select
-                value={settings.paper}
-                onChange={(event) => {
-                  const value = event.currentTarget.value
-                  const nextPaper: HandwritingSettings['paper'] =
-                    value === 'plain' || value === 'grid' ? value : 'ruled'
-                  setSettings((current) => ({
-                    ...current,
-                    paper: nextPaper,
-                    lineSpacingMm:
-                      nextPaper === 'grid'
-                        ? current.gridSizeMm
-                        : current.paper === 'grid'
-                          ? 8
-                          : current.lineSpacingMm,
-                  }))
-                }}
-              >
-                <option value="ruled">Ruled</option>
-                <option value="grid">Grid ({settings.gridSizeMm} mm)</option>
-                <option value="plain">Plain white</option>
-              </select>
-            </label>
             <RangeControl
               label="Line spacing"
               value={settings.lineSpacingMm}
@@ -1343,22 +1415,6 @@ function WriterPage() {
                 }
               />
             )}
-            <label className="writer-select-control">
-              <span className="writer-control-label">Source mix</span>
-              <select
-                value={settings.sourceMix}
-                onChange={(event) =>
-                  updateSetting(
-                    'sourceMix',
-                    event.currentTarget.value as GlyphSourceMix,
-                  )
-                }
-              >
-                <option value="blended">Blended (stencil + notes)</option>
-                <option value="stencil">Stencil only</option>
-                <option value="notes">Notes only (stencil fallback)</option>
-              </select>
-            </label>
           </div>
 
           <fieldset className="writer-fieldset physical-calibration-fieldset">
@@ -2080,12 +2136,7 @@ function WriterPage() {
             />
             <span>{settings.inkColor.toUpperCase()}</span>
           </div>
-          <button className="reseed-button" type="button" onClick={reseed}>
-            <svg aria-hidden="true" viewBox="0 0 20 20" fill="none">
-              <path d="M16.5 8A6.5 6.5 0 0 0 5 4.5L3.5 6M3.5 6V2.8M3.5 6h3.2M3.5 12A6.5 6.5 0 0 0 15 15.5l1.5-1.5m0 0v3.2m0-3.2h-3.2" />
-            </svg>
-            Reseed
-          </button>
+          </details>
         </aside>
 
         <section className="writer-preview" aria-label="Handwriting preview">
