@@ -5,6 +5,7 @@ const DATABASE_NAME = 'handy-glyph-library'
 const DATABASE_VERSION = 1
 const PAGE_STORE = 'scanned-pages'
 const GLYPH_STORE = 'glyphs'
+const GLYPH_LIBRARY_CHANGE_EVENT = 'handy-glyph-library-changed'
 
 export type StoredPage = {
   pageIndex: PageIndex
@@ -18,6 +19,17 @@ export type StoredPage = {
 }
 
 let databasePromise: Promise<IDBDatabase> | undefined
+
+function notifyGlyphLibraryChanged() {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(GLYPH_LIBRARY_CHANGE_EVENT))
+  }
+}
+
+export function subscribeToGlyphLibraryChanges(listener: () => void) {
+  window.addEventListener(GLYPH_LIBRARY_CHANGE_EVENT, listener)
+  return () => window.removeEventListener(GLYPH_LIBRARY_CHANGE_EVENT, listener)
+}
 
 function openDatabase() {
   if (databasePromise) return databasePromise
@@ -79,6 +91,7 @@ export async function saveProcessedPage(
     transaction.objectStore(GLYPH_STORE).put(glyph)
   }
   await done
+  if (glyphs.length > 0) notifyGlyphLibraryChanged()
 }
 
 export async function saveGlyphs(
@@ -103,6 +116,7 @@ export async function saveGlyphs(
   pageRequest.onerror = () => transaction.abort()
 
   await done
+  if (glyphs.length > 0) notifyGlyphLibraryChanged()
 }
 
 export async function loadStoredPage(pageIndex: PageIndex) {
@@ -201,6 +215,7 @@ export async function mergeStoredGlyphs(
   } catch (error) {
     throw mergeError ?? error
   }
+  if (result.added > 0 || result.replaced > 0) notifyGlyphLibraryChanged()
   return result
 }
 
@@ -210,4 +225,5 @@ export async function deleteStoredGlyph(id: string) {
   const done = transactionComplete(transaction)
   transaction.objectStore(GLYPH_STORE).delete(id)
   await done
+  notifyGlyphLibraryChanged()
 }

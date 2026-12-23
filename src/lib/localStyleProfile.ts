@@ -1,7 +1,6 @@
 export type LocalStyleProfile = {
   enabled: boolean
   slantDeg: number
-  wordSpacingMultiplier: number
   baselineDriftRatio: number
   wordSizeVariationPct: number
   inkSpreadRatio: number
@@ -29,8 +28,7 @@ export const APPROVED_SAMPLE_MEASUREMENTS = {
 
 export const APPROVED_LOCAL_STYLE_PROFILE: LocalStyleProfile = {
   enabled: true,
-  slantDeg: APPROVED_SAMPLE_MEASUREMENTS.slantDeg,
-  wordSpacingMultiplier: 0.93,
+  slantDeg: 0,
   baselineDriftRatio: APPROVED_SAMPLE_MEASUREMENTS.baselineVariationRatio,
   wordSizeVariationPct:
     APPROVED_SAMPLE_MEASUREMENTS.lineHeightVariationPct,

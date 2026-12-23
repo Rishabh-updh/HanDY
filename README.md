@@ -55,15 +55,47 @@ sample images are not bundled with the app.
 Select **03 · Write** to render text using the glyphs saved in IndexedDB.
 The preview uses A4-sized canvases at 8 px/mm, with ruled or plain paper,
 adjustable margins and spacing, ink colour, size, and deterministic jitter.
-Smart spacing aligns adjacent glyphs by their ink silhouettes, with a 30%
-tuck limit; turn it off to use bounding-box spacing. Adjust **Word space** and
-**Side gap**, use **Auto-fit** to wrap whole words when possible, and enable
-**Show glyph boxes** to debug placement. **Realism v2** adds seeded drift,
+The **Word gap (× x-height)** defaults to 3.0 measured lowercase x-heights
+(range 1–5), with seeded ±25% variation per gap and no gap before sentence
+punctuation. **Letter gap (× x-height)** defaults to 0.30; with Smart spacing,
+it sets minimum silhouette distance and limits tuck to 15% of glyph width.
+Without Smart spacing it controls the bounding-box gap. Per-letter baseline
+wobble defaults to a standard deviation of 0.12 × measured x-height and shares
+a variation budget with the existing slow line drift. Use **Auto-fit** to wrap
+whole words when possible, and enable **Show glyph boxes** to debug placement.
+**Realism v2** adds seeded drift,
 slant, word sizing, layout and ink effects, with **Neat**, **Normal**, and
 **Rushed** presets; fatigue is optional. The scan filter is shared by the live
 preview and the **Download PDF** export. Use **Reseed** to generate a new
 variation. Characters without stored glyphs are skipped and listed below the
 preview with occurrence counts.
+
+The optional **Pen & Paper** layer processes glyphs only while rendering and
+never changes the saved scans. Seeded per-instance pressure, edge texture,
+hand wobble, shape variation, and occasional ink skips are cached for reuse.
+Choose **Blue ballpoint**, **Gel black**, **Fountain (soft)**, or **Graphite**,
+then tune the individual effects, ink width, paper warmth/fibre, and ruled-line
+variation. Blue ballpoint remains the default.
+Use **Compare paragraph** to inspect the first paragraph with the layer off and
+on side by side at 100% pixel scale. PDF export can render at 200 or 300 dpi;
+pages are rendered, encoded, and added to the PDF sequentially to limit peak
+memory. Higher export resolution does not add detail to the original scanned
+glyphs (the stencil scans contain about 8.7 px/mm).
+
+The **Calibrate to my real handwriting** panel measures saved variants in
+millimeters: x-height from `a c e m n o r s u v w x z`, ascender height from
+`b d f h k l t`, capital height from `A–Z`, and descender depth from
+`g j p q y`. It reports medians and quartile spread across variants, plus
+average stroke width estimated as twice alpha-mask ink area divided by its edge
+perimeter and x-height IQR as a percentage of the median. Measurements refresh when
+glyphs are scanned, imported, or deleted. Enter your measured lowercase height
+and notebook line spacing (8 mm by default), optionally add a real stroke
+width, then choose **Apply**. The renderer sets the line spacing and scale,
+caps the full glyph envelope at 90% of a line, and uses the **Ink weight**
+control for render-time erosion or dilation. A side-by-side comparison renders
+the three approved lines before and after calibration. No saved glyph image or
+library record is modified; the measured x-height variation also sets the
+default word-size variation, bounded to 1–6%.
 
 The **Write** page accepts `.docx`, `.txt`, and `.pdf` files by file chooser or
 drag and drop. Word headings, paragraphs, and numbered or bulleted list items
@@ -84,6 +116,10 @@ character and variant. When variants conflict, choose whether to overwrite
 those existing glyphs; declining keeps them and still imports new variants.
 Both operations run locally. Move the downloaded JSON file yourself to transfer
 the library to another browser or device.
+The library flags a character’s variants when a glyph is more than 25% taller
+or shorter than that character’s median height. It also shows connected alpha
+components separately for `!`, `?`, `:`, `;`, and `"` variants, making stray
+guide marks easier to spot.
 
 ## Local handwriting-style proof of concept
 
@@ -102,10 +138,17 @@ advance, and 2.9% variation in line-band height. The photo suggests an ink band
 about 29% of its rule spacing, but that image has no known physical scale and
 does not identify the lowercase x-height precisely. The renderer therefore
 uses a separate adjustable print target: 42% of selected line spacing by
-default (3.36 mm at 8 mm), with a cap to keep the full glyph envelope within
-each line. The profile also adds a consistent glyph slant, tunes word spacing
-and ink spread, and keeps baseline and size variation restrained. The three
+default (3.36 mm at 8 mm), with a cap keeping the full glyph envelope within
+90% of line spacing. The profile can add a consistent glyph slant, tunes ink spread, and keeps
+baseline and size variation restrained. Its measured 4.6° sample slant is not
+applied by default: a fresh session starts at 0°, and **Calibrate from saved
+lowercase scans** remains available. The three
 lines also do not cover the full alphabet or punctuation.
+
+The 42% target is only the fallback when no physical calibration has been
+applied. The Write page can instead derive the lowercase-height ratio from
+real measurements in the saved glyph library; this changes render-time scale
+and ink weight only.
 
 The profile is deterministic style measurement and renderer control, not
 generative AI. Its lowercase print target can be tuned separately from the

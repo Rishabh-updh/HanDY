@@ -2,6 +2,14 @@ import { STENCIL_LAYOUT } from '../stencilLayout'
 import { type LocalStyleProfile } from './localStyleProfile'
 import type { ExtractedGlyph } from './scanStencil'
 import { PIXELS_PER_MM } from './stencilCoordinates'
+import type { GlyphMetrics } from './glyphMetrics'
+import {
+  drawPaperFibre,
+  drawRuledLines,
+  paperBaseColor,
+  processPenGlyph,
+  type PenPaperSettings,
+} from './penPaper'
 
 export type RealismEffect = {
   enabled: boolean
@@ -30,24 +38,43 @@ export type HandwritingSettings = {
     top: number
     bottom: number
   }
-  sideGapMm: number
-  wordSpaceScale: number
+  wordGapXHeight: number
+  letterGapXHeight: number
   smartSpacing: boolean
   autoFit: boolean
   showGlyphBoxes: boolean
-  baselineJitterMm: number
+  baselineWobbleXHeight: number
   rotationDeg: number
   sizeJitterPct: number
-  gapJitterPct: number
   sizeScale: number
+  inkWeightMm: number
+  physicalCalibration: {
+    realLowercaseHeightMm: number
+    measuredMedianXHeightMm: number
+    appliedSizeScale: number
+  } | null
   inkColor: string
+  penPaper: PenPaperSettings
   localStyleProfile: LocalStyleProfile
   realism: RealismSettings
 }
 
 export type HandwritingRender = {
   pages: HTMLCanvasElement[]
+  pageCount: number
   missingCharacters: string[]
+}
+
+export type HandwritingRenderOptions = {
+  pixelsPerMm?: number
+  collectPages?: boolean
+  pageIndexes?: number[]
+  onPageRendered?: (
+    page: HTMLCanvasElement,
+    pageIndex: number,
+    pageCount: number,
+  ) => void | Promise<void>
+  glyphMetrics?: GlyphMetrics | null
 }
 
 export type HandwritingContentBlock =
@@ -73,6 +100,7 @@ type WordStyle = {
 
 type GlyphInstance = {
   glyph: ExtractedGlyph
+  instanceSeed: number
   wordId: number
   wordRotationDeg: number
   wordInkDensity: number
@@ -163,23 +191,51 @@ function randomSigned(random: () => number, magnitude: number) {
   return (random() * 2 - 1) * magnitude
 }
 
+function deriveInstanceSeed(seed: number, identity: string, index: number) {
+  let value = seed >>> 0
+  for (const character of identity) {
+    value = Math.imul(value ^ character.charCodeAt(0), 16777619)
+  }
+  value = Math.imul(value ^ index, 2246822519)
+  return value >>> 0
+}
+
 function validateSettings(settings: HandwritingSettings) {
   const { widthMm, heightMm } = STENCIL_LAYOUT.page
   const { marginsMm, realism } = settings
   const numericValues = [
     settings.lineSpacingMm,
-    settings.sideGapMm,
-    settings.wordSpaceScale,
-    settings.baselineJitterMm,
+    settings.wordGapXHeight,
+    settings.letterGapXHeight,
+    settings.baselineWobbleXHeight,
     settings.rotationDeg,
     settings.sizeJitterPct,
-    settings.gapJitterPct,
     settings.sizeScale,
+    settings.inkWeightMm,
+    settings.penPaper.lineWidthMm,
+    settings.penPaper.inkSkipPooling.skipProbability,
+    ...[
+      settings.penPaper.strokeWidth,
+      settings.penPaper.widthVariation,
+      settings.penPaper.edgeRoughness,
+      settings.penPaper.handWobble,
+      settings.penPaper.shapeChange,
+      settings.penPaper.inkSkipPooling,
+      settings.penPaper.paperFibre,
+      settings.penPaper.paperWarmth,
+      settings.penPaper.printedLines,
+    ].flatMap((effect) => [effect.strength]),
     settings.localStyleProfile.slantDeg,
-    settings.localStyleProfile.wordSpacingMultiplier,
     settings.localStyleProfile.baselineDriftRatio,
     settings.localStyleProfile.wordSizeVariationPct,
     settings.localStyleProfile.inkSpreadRatio,
+    ...(settings.physicalCalibration
+      ? [
+          settings.physicalCalibration.realLowercaseHeightMm,
+          settings.physicalCalibration.measuredMedianXHeightMm,
+          settings.physicalCalibration.appliedSizeScale,
+        ]
+      : []),
     marginsMm.left,
     marginsMm.right,
     marginsMm.top,
@@ -193,26 +249,45 @@ function validateSettings(settings: HandwritingSettings) {
     throw new Error('Line spacing must be greater than zero.')
   }
   if (
-    settings.sideGapMm < 0 ||
-    settings.wordSpaceScale <= 0 ||
-    settings.baselineJitterMm < 0 ||
+    settings.inkWeightMm < -0.3 ||
+    settings.inkWeightMm > 0.3 ||
+    settings.penPaper.lineWidthMm <= 0 ||
+    settings.penPaper.inkSkipPooling.skipProbability < 0 ||
+    settings.penPaper.inkSkipPooling.skipProbability > 0.25 ||
+    settings.penPaper.paperFibre.strength < 0 ||
+    settings.penPaper.paperFibre.strength > 0.2 ||
+    settings.penPaper.paperWarmth.strength < 0 ||
+    settings.penPaper.paperWarmth.strength > 0.35 ||
+    [
+      settings.penPaper.strokeWidth,
+      settings.penPaper.widthVariation,
+      settings.penPaper.edgeRoughness,
+      settings.penPaper.handWobble,
+      settings.penPaper.shapeChange,
+      settings.penPaper.inkSkipPooling,
+      settings.penPaper.printedLines,
+    ].some((effect) => effect.strength < 0 || effect.strength > 2) ||
+    settings.wordGapXHeight < 1 ||
+    settings.wordGapXHeight > 5 ||
+    settings.letterGapXHeight < 0 ||
+    settings.letterGapXHeight > 0.8 ||
+    settings.baselineWobbleXHeight < 0 ||
+    settings.baselineWobbleXHeight > 0.8 ||
     settings.rotationDeg < 0 ||
     settings.sizeJitterPct < 0 ||
     settings.sizeJitterPct >= 100 ||
-    settings.gapJitterPct < 0 ||
-    settings.gapJitterPct >= 100 ||
     settings.localStyleProfile.slantDeg < 0 ||
     settings.localStyleProfile.slantDeg > 12 ||
-    settings.localStyleProfile.wordSpacingMultiplier < 0.5 ||
-    settings.localStyleProfile.wordSpacingMultiplier > 2 ||
     settings.localStyleProfile.baselineDriftRatio < 0 ||
     settings.localStyleProfile.baselineDriftRatio > 0.1 ||
     settings.localStyleProfile.wordSizeVariationPct < 0 ||
     settings.localStyleProfile.wordSizeVariationPct > 10 ||
     settings.localStyleProfile.inkSpreadRatio < 0 ||
     settings.localStyleProfile.inkSpreadRatio > 0.04 ||
-    settings.localStyleProfile.lowercaseHeightRatio < 0.3 ||
-    settings.localStyleProfile.lowercaseHeightRatio > 0.55 ||
+    (settings.physicalCalibration
+      ? settings.localStyleProfile.lowercaseHeightRatio <= 0
+      : settings.localStyleProfile.lowercaseHeightRatio < 0.3 ||
+        settings.localStyleProfile.lowercaseHeightRatio > 0.55) ||
     Object.values(realism).some(
       (effect) => effect.strength < 0 || effect.strength > 2,
     )
@@ -232,6 +307,14 @@ function validateSettings(settings: HandwritingSettings) {
   if (settings.sizeScale <= 0) {
     throw new Error('Glyph size must be greater than zero.')
   }
+  if (
+    settings.physicalCalibration &&
+    (settings.physicalCalibration.realLowercaseHeightMm <= 0 ||
+      settings.physicalCalibration.measuredMedianXHeightMm <= 0 ||
+      settings.physicalCalibration.appliedSizeScale <= 0)
+  ) {
+    throw new Error('Physical glyph calibration must contain positive measurements.')
+  }
 }
 
 function enabledAmount(effect: RealismEffect, amount: number) {
@@ -244,6 +327,9 @@ async function createTintedGlyph(
   dilationPx: number,
   blurPx: number,
   density: number,
+  inkWeightMm: number,
+  glyphHeightMm: number,
+  sizeFactor: number,
 ): Promise<TintedGlyph> {
   const image = new Image()
   const objectUrl = URL.createObjectURL(blob)
@@ -252,21 +338,33 @@ async function createTintedGlyph(
     await image.decode()
     const rawWidth = image.naturalWidth
     const rawHeight = image.naturalHeight
-    const paddingPx = Math.ceil(dilationPx + blurPx * 2 + 1)
+    const erosionPx =
+      inkWeightMm < 0 && glyphHeightMm > 0 && sizeFactor > 0
+        ? (Math.abs(inkWeightMm) * rawHeight) /
+          (glyphHeightMm * sizeFactor)
+        : 0
+    const effectiveDilationPx =
+      dilationPx +
+      (inkWeightMm > 0 && glyphHeightMm > 0
+        ? (inkWeightMm * rawHeight) / (glyphHeightMm * sizeFactor)
+        : 0)
+    const paddingPx = Math.ceil(
+      effectiveDilationPx + blurPx * 2 + 1,
+    )
     const canvas = document.createElement('canvas')
     canvas.width = rawWidth + paddingPx * 2
     canvas.height = rawHeight + paddingPx * 2
-    const context = canvas.getContext('2d')
+    const context = canvas.getContext('2d', { willReadFrequently: true })
     if (!context) throw new Error('Could not create an ink canvas.')
 
     context.drawImage(image, paddingPx, paddingPx)
-    if (dilationPx > 0) {
+    if (effectiveDilationPx > 0) {
       for (let step = 0; step < 8; step += 1) {
         const angle = (step / 8) * Math.PI * 2
         context.drawImage(
           image,
-          paddingPx + Math.cos(angle) * dilationPx,
-          paddingPx + Math.sin(angle) * dilationPx,
+          paddingPx + Math.cos(angle) * effectiveDilationPx,
+          paddingPx + Math.sin(angle) * effectiveDilationPx,
         )
       }
     }
@@ -275,6 +373,44 @@ async function createTintedGlyph(
     context.fillStyle = color
     context.fillRect(0, 0, canvas.width, canvas.height)
     context.globalCompositeOperation = 'source-over'
+    if (erosionPx > 0) {
+      const imageData = context.getImageData(0, 0, canvas.width, canvas.height)
+      const sourceAlpha = new Uint8ClampedArray(imageData.data)
+      const lowerRadius = Math.floor(erosionPx)
+      const upperRadius = Math.ceil(erosionPx)
+      const radiusFraction = erosionPx - lowerRadius
+      function minimumAlphaAt(x: number, y: number, radius: number) {
+        let minimumAlpha = 255
+        for (let offsetY = -radius; offsetY <= radius; offsetY += 1) {
+          for (let offsetX = -radius; offsetX <= radius; offsetX += 1) {
+            if (offsetX * offsetX + offsetY * offsetY > radius ** 2) continue
+            const sampleX = x + offsetX
+            const sampleY = y + offsetY
+            const sampleAlpha =
+              sampleX < 0 ||
+              sampleX >= canvas.width ||
+              sampleY < 0 ||
+              sampleY >= canvas.height
+                ? 0
+                : sourceAlpha[(sampleY * canvas.width + sampleX) * 4 + 3] ?? 0
+            minimumAlpha = Math.min(minimumAlpha, sampleAlpha)
+            if (minimumAlpha === 0) return 0
+          }
+        }
+        return minimumAlpha
+      }
+
+      for (let y = 0; y < canvas.height; y += 1) {
+        for (let x = 0; x < canvas.width; x += 1) {
+          const lowerAlpha = minimumAlphaAt(x, y, lowerRadius)
+          const upperAlpha = minimumAlphaAt(x, y, upperRadius)
+          imageData.data[(y * canvas.width + x) * 4 + 3] = Math.round(
+            lowerAlpha * (1 - radiusFraction) + upperAlpha * radiusFraction,
+          )
+        }
+      }
+      context.putImageData(imageData, 0, 0)
+    }
     if (density !== 1) {
       const imageData = context.getImageData(0, 0, canvas.width, canvas.height)
       for (let index = 3; index < imageData.data.length; index += 4) {
@@ -383,7 +519,7 @@ function silhouetteSeparation(left: GlyphInstance, right: GlyphInstance) {
   }
 
   const silhouetteGapMm = maximumOverlapMm + left.gapMm
-  const minimumSeparationMm = left.widthMm - right.widthMm * 0.3
+  const minimumSeparationMm = left.widthMm - right.widthMm * 0.15
   return Math.max(silhouetteGapMm, minimumSeparationMm)
 }
 
@@ -403,6 +539,38 @@ function driftAt(waves: DriftWave[], xMm: number) {
       sum +
       wave.amplitude * Math.sin((Math.PI * 2 * xMm) / wave.periodMm + wave.phase),
     0,
+  )
+}
+
+function randomNormal(random: () => number) {
+  const first = Math.max(random(), Number.EPSILON)
+  const second = random()
+  return Math.sqrt(-2 * Math.log(first)) * Math.cos(2 * Math.PI * second)
+}
+
+function combineBaselineDrift(
+  waves: DriftWave[],
+  xMm: number,
+  targetDeviationMm: number,
+  random: () => number,
+) {
+  const lineDeviationMm = Math.sqrt(
+    waves.reduce((sum, wave) => sum + wave.amplitude ** 2 / 2, 0),
+  )
+  const lineScale =
+    lineDeviationMm > targetDeviationMm && lineDeviationMm > 0
+      ? targetDeviationMm / lineDeviationMm
+      : 1
+  const remainingDeviationMm = Math.sqrt(
+    Math.max(
+      0,
+      targetDeviationMm ** 2 - (lineDeviationMm * lineScale) ** 2,
+    ),
+  )
+
+  return (
+    driftAt(waves, xMm) * lineScale +
+    randomNormal(random) * remainingDeviationMm
   )
 }
 
@@ -442,6 +610,9 @@ function copyLine(line: TextLine): TextLine {
 }
 
 function appendSpace(line: TextLine, widthMm: number) {
+  if (line.lastGlyph) {
+    line.cursorMm -= line.lastGlyph.instance.gapMm
+  }
   line.cursorMm += widthMm
   line.lastGlyph = undefined
 }
@@ -479,9 +650,7 @@ function makeWordStyle(
   const { realism } = settings
   const wordSize = enabledAmount(
     realism.wordSize,
-    settings.localStyleProfile.enabled
-      ? settings.localStyleProfile.wordSizeVariationPct / 100
-      : 0.04,
+    settings.localStyleProfile.wordSizeVariationPct / 100,
   )
   const slant = enabledAmount(realism.lineSlant, 0.8)
   const inkDensity = enabledAmount(realism.ink, 0.08)
@@ -564,9 +733,12 @@ export async function renderPage(
   settings: HandwritingSettings,
   glyphs: ExtractedGlyph[],
   seed: number,
+  options: HandwritingRenderOptions = {},
 ): Promise<HandwritingRender> {
   validateSettings(settings)
 
+  const pixelsPerMm = options.pixelsPerMm ?? PIXELS_PER_MM
+  const collectPages = options.collectPages ?? true
   const random = mulberry32(seed)
   const glyphsByCharacter = new Map<string, ExtractedGlyph[]>()
   for (const glyph of glyphs) {
@@ -583,28 +755,35 @@ export async function renderPage(
     .filter(
       (glyph) =>
         !glyph.missing &&
-        /^[aceimnorsuvwxz]$/u.test(glyph.char) &&
+        /^[acemnorsuvwxz]$/u.test(glyph.char) &&
         Number.isFinite(glyph.hMm) &&
         glyph.hMm > 0,
     )
     .map((glyph) => glyph.hMm)
     .sort((a, b) => a - b)
+  const middleHeightIndex = Math.floor(lowercaseHeights.length / 2)
   const typicalGlyphHeightMm =
-    lowercaseHeights[Math.floor(lowercaseHeights.length / 2)] ?? 4.5
+    lowercaseHeights.length % 2 === 0 && lowercaseHeights.length > 0
+      ? ((lowercaseHeights[middleHeightIndex - 1] ?? 0) +
+          (lowercaseHeights[middleHeightIndex] ?? 0)) /
+        2
+      : lowercaseHeights[middleHeightIndex] ?? 4.5
   const sampleBandEnvelopeMm = (() => {
     let topMm = 0
     let bottomMm = 0
     for (const variants of glyphsByCharacter.values()) {
-      const glyph = variants[0]
-      topMm = Math.min(topMm, glyph.offsetBelowBaselineMm - glyph.hMm)
-      bottomMm = Math.max(bottomMm, glyph.offsetBelowBaselineMm)
+      for (const glyph of variants) {
+        topMm = Math.min(topMm, glyph.offsetBelowBaselineMm - glyph.hMm)
+        bottomMm = Math.max(bottomMm, glyph.offsetBelowBaselineMm)
+      }
     }
     return bottomMm - topMm
   })()
   const requestedXHeightMm =
     settings.lineSpacingMm * settings.localStyleProfile.lowercaseHeightRatio
   const xHeightScale =
-    settings.localStyleProfile.enabled && typicalGlyphHeightMm > 0
+    (settings.localStyleProfile.enabled || settings.physicalCalibration) &&
+    typicalGlyphHeightMm > 0
       ? requestedXHeightMm / typicalGlyphHeightMm
       : 1
   // Keep some vertical breathing room for neighboring lines, including tails.
@@ -613,18 +792,23 @@ export async function renderPage(
       ? (settings.lineSpacingMm * 0.9) / sampleBandEnvelopeMm
       : 1
   const profileSizeScale = Math.min(xHeightScale, envelopeScale)
-  const effectiveSizeScale = settings.sizeScale * profileSizeScale
+  const effectiveSizeScale = settings.physicalCalibration
+    ? Math.min(
+        profileSizeScale *
+          (settings.sizeScale / settings.physicalCalibration.appliedSizeScale),
+        envelopeScale,
+      )
+    : settings.sizeScale * profileSizeScale
 
   const missingCharacters = new Set<string>()
   const variantHistory = new Map<string, number[]>()
-  const spaceGlyph = glyphsByCharacter.get('n')?.[0]
-  const spaceWidthMm =
-    (spaceGlyph?.wMm ?? 4) *
-    settings.wordSpaceScale *
-    effectiveSizeScale *
-    (settings.localStyleProfile.enabled
-      ? settings.localStyleProfile.wordSpacingMultiplier
-      : 1)
+  let glyphInstanceIndex = 0
+  const measuredXHeightMm = options.glyphMetrics?.xHeight.medianMm ?? 0
+  const xHeightMm =
+    (measuredXHeightMm > 0 ? measuredXHeightMm : typicalGlyphHeightMm) *
+    effectiveSizeScale
+  const letterGapMm = settings.letterGapXHeight * xHeightMm
+  const wordGapMm = settings.wordGapXHeight * xHeightMm
   const maxLineWidthMm =
     STENCIL_LAYOUT.page.widthMm - settings.marginsMm.left - settings.marginsMm.right
 
@@ -668,6 +852,12 @@ export async function renderPage(
     const chosen = candidates[Math.floor(random() * candidates.length)]
     if (!chosen) return undefined
 
+    const instanceSeed = deriveInstanceSeed(
+      seed,
+      `${chosen.id}:${character}`,
+      glyphInstanceIndex,
+    )
+    glyphInstanceIndex += 1
     if (settings.realism.variantChoice.enabled) {
       const recent = variantHistory.get(character) ?? []
       variantHistory.set(character, [...recent, chosen.variant ?? 1].slice(-4))
@@ -681,6 +871,7 @@ export async function renderPage(
       (1 + randomSigned(random, settings.sizeJitterPct / 100))
     return {
       glyph: chosen,
+      instanceSeed,
       wordId: word.id,
       wordRotationDeg: word.rotationDeg,
       wordInkDensity: word.inkDensity,
@@ -690,21 +881,15 @@ export async function renderPage(
       leftPadMm: chosen.leftPadMm * sizeFactor,
       offsetBelowBaselineMm: chosen.offsetBelowBaselineMm * sizeFactor,
       sizeFactor,
-      gapMm:
-        settings.sideGapMm *
-        (1 + randomSigned(random, settings.gapJitterPct / 100)),
+      gapMm: letterGapMm,
       rotationDeg: randomSigned(random, settings.rotationDeg),
     }
   }
 
   function measureSpaces(count: number) {
-    const spaceVariation = enabledAmount(
-      settings.realism.layoutIrregularity,
-      0.15,
-    )
     let width = 0
     for (let index = 0; index < count; index += 1) {
-      width += spaceWidthMm * (1 + randomSigned(random, spaceVariation))
+      width += wordGapMm * (1 + randomSigned(random, 0.25))
     }
     return width
   }
@@ -912,47 +1097,54 @@ export async function renderPage(
   >()
   const pages: HTMLCanvasElement[] = []
 
-  for (const pageContent of pageContents) {
+  for (const [pageIndex, pageContent] of pageContents.entries()) {
+    if (
+      options.pageIndexes &&
+      !options.pageIndexes.includes(pageIndex)
+    ) {
+      continue
+    }
     const canvas = document.createElement('canvas')
-    canvas.width = Math.round(STENCIL_LAYOUT.page.widthMm * PIXELS_PER_MM)
-    canvas.height = Math.round(STENCIL_LAYOUT.page.heightMm * PIXELS_PER_MM)
+    canvas.width = Math.round(STENCIL_LAYOUT.page.widthMm * pixelsPerMm)
+    canvas.height = Math.round(STENCIL_LAYOUT.page.heightMm * pixelsPerMm)
     const context = canvas.getContext('2d')
     if (!context) throw new Error('Could not create an A4 preview canvas.')
-    context.fillStyle = '#ffffff'
+    const paperRandom = mulberry32(
+      deriveInstanceSeed(seed, `paper-${pageIndex}`, 0),
+    )
+    const scanRandom = mulberry32(
+      deriveInstanceSeed(seed, `scan-${pageIndex}`, 0),
+    )
+    const pageRandom = mulberry32(
+      deriveInstanceSeed(seed, `page-${pageIndex}`, 0),
+    )
+    context.fillStyle = paperBaseColor(settings.penPaper)
     context.fillRect(0, 0, canvas.width, canvas.height)
 
     if (settings.paper === 'ruled') {
-      context.strokeStyle = '#d7e5f4'
-      context.lineWidth = 1
-      for (
-        let lineY = settings.marginsMm.top;
-        lineY <= STENCIL_LAYOUT.page.heightMm - settings.marginsMm.bottom;
-        lineY += settings.lineSpacingMm
-      ) {
-        const pixelY = lineY * PIXELS_PER_MM
-        context.beginPath()
-        context.moveTo(settings.marginsMm.left * PIXELS_PER_MM, pixelY)
-        context.lineTo(
-          (STENCIL_LAYOUT.page.widthMm - settings.marginsMm.right) *
-            PIXELS_PER_MM,
-          pixelY,
-        )
-        context.stroke()
-      }
+      drawRuledLines(
+        context,
+        STENCIL_LAYOUT.page,
+        settings.marginsMm,
+        settings.lineSpacingMm,
+        pixelsPerMm,
+        paperRandom,
+        settings.penPaper,
+      )
     }
 
     const pageLineCount = pageContent.filter((item) => item.kind === 'line').length
     const fatigueStrength = enabledAmount(settings.realism.fatigue, 1)
-    const fatigueSlantDirection = random() < 0.5 ? -1 : 1
+    const fatigueSlantDirection = pageRandom() < 0.5 ? -1 : 1
     let lineIndex = 0
     for (const item of pageContent) {
       if (item.kind === 'image') {
         context.drawImage(
           item.bitmap,
-          item.xMm * PIXELS_PER_MM,
-          item.topMm * PIXELS_PER_MM,
-          item.widthMm * PIXELS_PER_MM,
-          item.heightMm * PIXELS_PER_MM,
+          item.xMm * pixelsPerMm,
+          item.topMm * pixelsPerMm,
+          item.widthMm * pixelsPerMm,
+          item.heightMm * pixelsPerMm,
         )
         continue
       }
@@ -965,7 +1157,7 @@ export async function renderPage(
       const fatigueScale = 1 - pageProgress * 0.04 * fatigueStrength
       const lineRotation =
         randomSigned(
-          random,
+          pageRandom,
           enabledAmount(settings.realism.lineSlant, 0.4),
         ) +
         fatigueSlantDirection *
@@ -973,7 +1165,7 @@ export async function renderPage(
           2 *
           fatigueStrength
       const driftWaves = createDriftWaves(
-        random,
+        pageRandom,
         enabledAmount(
           settings.realism.baselineDrift,
           settings.localStyleProfile.enabled
@@ -986,55 +1178,80 @@ export async function renderPage(
 
       context.save()
       context.translate(
-        (settings.marginsMm.left + line.startOffsetMm) * PIXELS_PER_MM,
-        baselineY * PIXELS_PER_MM,
+        (settings.marginsMm.left + line.startOffsetMm) * pixelsPerMm,
+        baselineY * pixelsPerMm,
       )
       context.rotate((lineRotation * Math.PI) / 180)
 
       for (const { instance, xMm, wordStartMm } of line.placements) {
         const inkEffect = settings.realism.ink
-        const dilationPx =
-          enabledAmount(
-            inkEffect,
-            settings.localStyleProfile.enabled
-              ? instance.heightMm * settings.localStyleProfile.inkSpreadRatio
-              : 0.15,
-          ) * PIXELS_PER_MM
-        const blurPx = enabledAmount(inkEffect, 0.3)
-        const cacheKey = `${instance.wordInkColor}:${dilationPx}:${blurPx}:${instance.wordInkDensity}`
-        const glyphCache = tintedGlyphs.get(instance.glyph.blob) ?? new Map()
-        tintedGlyphs.set(instance.glyph.blob, glyphCache)
-        let tintedPromise = glyphCache.get(cacheKey)
-        if (!tintedPromise) {
-          tintedPromise = createTintedGlyph(
-            instance.glyph.blob,
-            instance.wordInkColor,
-            dilationPx,
-            blurPx,
+        const baseDilationMm = enabledAmount(
+          inkEffect,
+          settings.localStyleProfile.enabled
+            ? instance.heightMm * settings.localStyleProfile.inkSpreadRatio
+            : 0.15,
+        )
+        const dilationPx = baseDilationMm * pixelsPerMm
+        const blurPx =
+          enabledAmount(inkEffect, 0.3) *
+          (pixelsPerMm / PIXELS_PER_MM)
+        const weightScale = instance.sizeFactor
+        let tintedGlyph: TintedGlyph | Awaited<ReturnType<typeof processPenGlyph>>
+        if (settings.penPaper.enabled) {
+          tintedGlyph = await processPenGlyph(
+            instance.glyph,
+            instance.instanceSeed,
+            weightScale,
+            settings.penPaper,
+            options.glyphMetrics ?? null,
             instance.wordInkDensity,
+            baseDilationMm,
+            settings.inkWeightMm,
           )
-          glyphCache.set(cacheKey, tintedPromise)
+        } else {
+          const cacheKey = `${instance.wordInkColor}:${dilationPx}:${blurPx}:${instance.wordInkDensity}:${settings.inkWeightMm}:${weightScale}`
+          const glyphCache =
+            tintedGlyphs.get(instance.glyph.blob) ?? new Map()
+          tintedGlyphs.set(instance.glyph.blob, glyphCache)
+          let tintedPromise = glyphCache.get(cacheKey)
+          if (!tintedPromise) {
+            tintedPromise = createTintedGlyph(
+              instance.glyph.blob,
+              instance.wordInkColor,
+              dilationPx,
+              blurPx,
+              instance.wordInkDensity,
+              settings.inkWeightMm,
+              instance.glyph.hMm,
+              weightScale,
+            )
+            glyphCache.set(cacheKey, tintedPromise)
+          }
+          tintedGlyph = await tintedPromise
         }
-        const tintedGlyph = await tintedPromise
 
         const widthMm = instance.widthMm * fatigueScale
         const heightMm = instance.heightMm * fatigueScale
-        const widthPx = widthMm * PIXELS_PER_MM
-        const heightPx = heightMm * PIXELS_PER_MM
+        const widthPx = widthMm * pixelsPerMm
+        const heightPx = heightMm * pixelsPerMm
         const sizeFactor = widthPx / tintedGlyph.rawWidth
         const paddingPx = tintedGlyph.paddingPx * sizeFactor
         const baselineOffsetMm =
           instance.offsetBelowBaselineMm * fatigueScale +
-          driftAt(driftWaves, xMm) +
-          randomSigned(random, settings.baselineJitterMm)
+          combineBaselineDrift(
+            driftWaves,
+            xMm,
+            xHeightMm * settings.baselineWobbleXHeight,
+            pageRandom,
+          )
         const topMm = baselineOffsetMm - heightMm
         const localCenterX =
-          (xMm - wordStartMm + widthMm / 2) * PIXELS_PER_MM
+          (xMm - wordStartMm + widthMm / 2) * pixelsPerMm
         const localCenterY =
-          (topMm + heightMm / 2) * PIXELS_PER_MM
+          (topMm + heightMm / 2) * pixelsPerMm
 
         context.save()
-        context.translate(wordStartMm * PIXELS_PER_MM, 0)
+        context.translate(wordStartMm * pixelsPerMm, 0)
         context.rotate((instance.wordRotationDeg * Math.PI) / 180)
         context.translate(localCenterX, localCenterY)
         context.rotate((instance.rotationDeg * Math.PI) / 180)
@@ -1052,6 +1269,9 @@ export async function renderPage(
         }
         context.globalAlpha = 1
         context.filter = blurPx > 0 ? `blur(${blurPx}px)` : 'none'
+        if (settings.penPaper.enabled) {
+          context.globalCompositeOperation = 'multiply'
+        }
         context.drawImage(
           tintedGlyph.canvas,
           -widthPx / 2 - paddingPx,
@@ -1060,6 +1280,7 @@ export async function renderPage(
           heightPx + paddingPx * 2,
         )
         context.filter = 'none'
+        context.globalCompositeOperation = 'source-over'
         if (settings.showGlyphBoxes) {
           context.strokeStyle = '#dc2626'
           context.lineWidth = 1
@@ -1070,11 +1291,30 @@ export async function renderPage(
       context.restore()
     }
 
-    pages.push(applyScanFilter(canvas, random, settings))
+    drawPaperFibre(
+      context,
+      canvas.width,
+      canvas.height,
+      paperRandom,
+      settings.penPaper,
+    )
+    const output = applyScanFilter(canvas, scanRandom, settings)
+    if (options.onPageRendered) {
+      await options.onPageRendered(output, pageIndex, pageContents.length)
+    }
+    if (collectPages) {
+      pages.push(output)
+    } else {
+      output.width = 0
+      output.height = 0
+      canvas.width = 0
+      canvas.height = 0
+    }
   }
 
   return {
     pages,
+    pageCount: pageContents.length,
     missingCharacters: [...missingCharacters],
   }
 }

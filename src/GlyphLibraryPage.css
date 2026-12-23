@@ -213,6 +213,48 @@
   background: white;
 }
 
+.library-variant-card--height-outlier {
+  border-color: #e8b6a8;
+  background: #fffaf8;
+}
+
+.glyph-height-outlier,
+.glyph-ink-components {
+  grid-column: 1 / -1;
+}
+
+.glyph-height-outlier {
+  color: #a64e3d;
+  font-size: 9px;
+  line-height: 1.4;
+}
+
+.glyph-ink-components {
+  display: grid;
+  gap: 5px;
+  color: #77777e;
+  font-size: 9px;
+  line-height: 1.35;
+}
+
+.glyph-ink-component-list {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.glyph-ink-component-list img {
+  width: 34px;
+  height: 34px;
+  padding: 3px;
+  border: 1px solid #e8e8ec;
+  border-radius: 5px;
+  background: #f8f8fa;
+  object-fit: contain;
+  image-rendering: pixelated;
+}
+
 .library-variant-image {
   width: 55px;
   height: 55px;

@@ -13,6 +13,9 @@ import type { ExtractedGlyph } from './lib/scanStencil'
 import { STENCIL_LAYOUT } from './stencilLayout'
 import './GlyphLibraryPage.css'
 
+const DIAGNOSTIC_CHARACTERS = new Set(['!', '?', ':', ';', '"'])
+const inkComponentCache = new WeakMap<Blob, Promise<string[]>>()
+
 function GlyphImage({ glyph }: { glyph: ExtractedGlyph }) {
   const imageRef = useRef<HTMLImageElement>(null)
 
@@ -27,6 +30,166 @@ function GlyphImage({ glyph }: { glyph: ExtractedGlyph }) {
   }, [glyph.blob])
 
   return <img ref={imageRef} alt={`${glyph.label} handwriting sample`} />
+}
+
+function findInkComponents(blob: Blob) {
+  const cached = inkComponentCache.get(blob)
+  if (cached) return cached
+  const promise = createInkComponentPreviews(blob).catch((error: unknown) => {
+    inkComponentCache.delete(blob)
+    throw error
+  })
+  inkComponentCache.set(blob, promise)
+  return promise
+}
+
+async function createInkComponentPreviews(blob: Blob) {
+  const bitmap = await createImageBitmap(blob)
+  try {
+    const canvas = document.createElement('canvas')
+    canvas.width = bitmap.width
+    canvas.height = bitmap.height
+    const context = canvas.getContext('2d', { willReadFrequently: true })
+    if (!context) throw new Error('Could not inspect the glyph ink components.')
+    context.drawImage(bitmap, 0, 0)
+    const source = context.getImageData(0, 0, bitmap.width, bitmap.height)
+    const visited = new Uint8Array(bitmap.width * bitmap.height)
+    const components: number[][] = []
+
+    for (let index = 0; index < visited.length; index += 1) {
+      if (visited[index] || (source.data[index * 4 + 3] ?? 0) < 32) continue
+      const pixels = [index]
+      const component: number[] = []
+      visited[index] = 1
+      for (let cursor = 0; cursor < pixels.length; cursor += 1) {
+        const pixelIndex = pixels[cursor]
+        if (pixelIndex === undefined) continue
+        component.push(pixelIndex)
+        const x = pixelIndex % bitmap.width
+        const y = Math.floor(pixelIndex / bitmap.width)
+        for (let offsetY = -1; offsetY <= 1; offsetY += 1) {
+          for (let offsetX = -1; offsetX <= 1; offsetX += 1) {
+            if (offsetX === 0 && offsetY === 0) continue
+            const nextX = x + offsetX
+            const nextY = y + offsetY
+            if (
+              nextX < 0 ||
+              nextX >= bitmap.width ||
+              nextY < 0 ||
+              nextY >= bitmap.height
+            ) {
+              continue
+            }
+            const nextIndex = nextY * bitmap.width + nextX
+            if (
+              visited[nextIndex] ||
+              (source.data[nextIndex * 4 + 3] ?? 0) < 32
+            ) {
+              continue
+            }
+            visited[nextIndex] = 1
+            pixels.push(nextIndex)
+          }
+        }
+      }
+      components.push(component)
+    }
+
+    return components.map((component) => {
+      let left = bitmap.width
+      let top = bitmap.height
+      let right = 0
+      let bottom = 0
+      for (const index of component) {
+        const x = index % bitmap.width
+        const y = Math.floor(index / bitmap.width)
+        left = Math.min(left, x)
+        top = Math.min(top, y)
+        right = Math.max(right, x)
+        bottom = Math.max(bottom, y)
+      }
+      const width = right - left + 1
+      const height = bottom - top + 1
+      const componentCanvas = document.createElement('canvas')
+      componentCanvas.width = width
+      componentCanvas.height = height
+      const componentContext = componentCanvas.getContext('2d')
+      if (!componentContext) {
+        throw new Error('Could not prepare an ink component preview.')
+      }
+      const output = componentContext.createImageData(width, height)
+      for (const index of component) {
+        const x = index % bitmap.width
+        const y = Math.floor(index / bitmap.width)
+        const sourceOffset = index * 4
+        const targetOffset = ((y - top) * width + x - left) * 4
+        output.data.set(
+          source.data.subarray(sourceOffset, sourceOffset + 4),
+          targetOffset,
+        )
+      }
+      componentContext.putImageData(output, 0, 0)
+      return componentCanvas.toDataURL('image/png')
+    })
+  } finally {
+    bitmap.close()
+  }
+}
+
+function InkComponentsPreview({ glyph }: { glyph: ExtractedGlyph }) {
+  const [components, setComponents] = useState<string[] | null>(null)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    let active = true
+    void findInkComponents(glyph.blob)
+      .then((result) => {
+        if (active) setComponents(result)
+      })
+      .catch((componentError: unknown) => {
+        if (!active) return
+        setError(
+          componentError instanceof Error
+            ? componentError.message
+            : 'Could not inspect ink components.',
+        )
+      })
+    return () => {
+      active = false
+    }
+  }, [glyph.blob])
+
+  return (
+    <div className="glyph-ink-components">
+      <span>
+        {error
+          ? error
+          : components === null
+            ? 'Finding separate ink components…'
+            : `Separate ink components · ${components.length}`}
+      </span>
+      {components && (
+        <div className="glyph-ink-component-list">
+          {components.map((src, index) => (
+            <img
+              key={`${glyph.id}-component-${index}`}
+              src={src}
+              alt={`${glyph.label} ink component ${index + 1}`}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function median(values: number[]) {
+  const ordered = values.filter(Number.isFinite).sort((left, right) => left - right)
+  const middle = Math.floor(ordered.length / 2)
+  if (ordered.length === 0) return 0
+  return ordered.length % 2 === 0
+    ? ((ordered[middle - 1] ?? 0) + (ordered[middle] ?? 0)) / 2
+    : ordered[middle] ?? 0
 }
 
 function blobAsDataUrl(blob: Blob) {
@@ -359,34 +522,57 @@ function GlyphLibraryPage() {
         </div>
       ) : (
         <div className="glyph-character-groups">
-          {groups.map(({ character, variants }) => (
-            <section className="glyph-character-group" key={character}>
-              <h2>{character === ' ' ? 'Space' : character}</h2>
-              <div className="library-variant-grid">
-                {variants.map((glyph) => (
-                  <article className="library-variant-card" key={glyph.id}>
-                    <div className="library-variant-image">
-                      <GlyphImage glyph={glyph} />
-                    </div>
-                    <div className="library-variant-info">
-                      <strong>{glyph.label}</strong>
-                      <span>
-                        {glyph.wMm.toFixed(1)} × {glyph.hMm.toFixed(1)} mm
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      aria-label={`Delete ${glyph.label}`}
-                      disabled={deletingId === glyph.id}
-                      onClick={() => void removeGlyph(glyph)}
-                    >
-                      {deletingId === glyph.id ? 'Removing…' : 'Delete'}
-                    </button>
-                  </article>
-                ))}
-              </div>
-            </section>
-          ))}
+          {groups.map(({ character, variants }) => {
+            const medianHeightMm = median(variants.map((glyph) => glyph.hMm))
+            return (
+              <section className="glyph-character-group" key={character}>
+                <h2>{character === ' ' ? 'Space' : character}</h2>
+                <div className="library-variant-grid">
+                  {variants.map((glyph) => {
+                    const heightDeviationPct =
+                      medianHeightMm > 0
+                        ? ((glyph.hMm - medianHeightMm) / medianHeightMm) * 100
+                        : 0
+                    const heightOutlier = Math.abs(heightDeviationPct) > 25
+                    return (
+                      <article
+                        className={`library-variant-card${heightOutlier ? ' library-variant-card--height-outlier' : ''}`}
+                        key={glyph.id}
+                      >
+                        <div className="library-variant-image">
+                          <GlyphImage glyph={glyph} />
+                        </div>
+                        <div className="library-variant-info">
+                          <strong>{glyph.label}</strong>
+                          <span>
+                            {glyph.wMm.toFixed(1)} × {glyph.hMm.toFixed(1)} mm
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          aria-label={`Delete ${glyph.label}`}
+                          disabled={deletingId === glyph.id}
+                          onClick={() => void removeGlyph(glyph)}
+                        >
+                          {deletingId === glyph.id ? 'Removing…' : 'Delete'}
+                        </button>
+                        {heightOutlier && (
+                          <span className="glyph-height-outlier" role="status">
+                            Height {heightDeviationPct > 0 ? '+' : ''}
+                            {heightDeviationPct.toFixed(0)}% vs this character’s
+                            median ({medianHeightMm.toFixed(2)} mm)
+                          </span>
+                        )}
+                        {DIAGNOSTIC_CHARACTERS.has(glyph.char) && (
+                          <InkComponentsPreview glyph={glyph} />
+                        )}
+                      </article>
+                    )
+                  })}
+                </div>
+              </section>
+            )
+          })}
         </div>
       )}
     </section>

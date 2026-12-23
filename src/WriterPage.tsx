@@ -5,7 +5,10 @@ import {
   useState,
   type DragEvent as ReactDragEvent,
 } from 'react'
-import { loadAllStoredGlyphs } from './lib/glyphDatabase'
+import {
+  loadAllStoredGlyphs,
+  subscribeToGlyphLibraryChanges,
+} from './lib/glyphDatabase'
 import {
   renderPage,
   type HandwritingSettings,
@@ -13,9 +16,16 @@ import {
   type RealismEffect,
   type RealismSettings,
 } from './lib/renderHandwriting'
+import {
+  DEFAULT_PEN_PAPER_SETTINGS,
+  PEN_PRESETS,
+  type PenPaperSettings,
+  type PenPreset,
+} from './lib/penPaper'
 import type { DocxImportResult } from './lib/importDocx'
 import type { ExtractedGlyph } from './lib/scanStencil'
 import { calibrateLocalGlyphs } from './lib/localGlyphCalibration'
+import { measureGlyphMetrics, type GlyphMetrics } from './lib/glyphMetrics'
 import {
   APPROVED_LOCAL_STYLE_PROFILE,
   APPROVED_SAMPLE_MEASUREMENTS,
@@ -32,21 +42,23 @@ const DEFAULT_SETTINGS: HandwritingSettings = {
   paper: 'ruled',
   lineSpacingMm: 8,
   marginsMm: { left: 20, right: 10, top: 20, bottom: 15 },
-  sideGapMm: 0.6,
-  wordSpaceScale: 1.4,
+  wordGapXHeight: 3,
+  letterGapXHeight: 0.3,
   smartSpacing: true,
   autoFit: true,
   showGlyphBoxes: false,
-  baselineJitterMm: 0.12,
+  baselineWobbleXHeight: 0.12,
   rotationDeg: 1.5,
   sizeJitterPct: 0,
-  gapJitterPct: 10,
   sizeScale: 1,
+  inkWeightMm: 0,
+  physicalCalibration: null,
   inkColor: '#1a1f3a',
+  penPaper: { ...DEFAULT_PEN_PAPER_SETTINGS },
   localStyleProfile: { ...APPROVED_LOCAL_STYLE_PROFILE },
   realism: {
     baselineDrift: { enabled: true, strength: 1 },
-    lineSlant: { enabled: true, strength: 1 },
+    lineSlant: { enabled: true, strength: 0 },
     wordSize: { enabled: true, strength: 1 },
     layoutIrregularity: { enabled: true, strength: 1 },
     variantChoice: { enabled: true, strength: 1 },
@@ -57,22 +69,24 @@ const DEFAULT_SETTINGS: HandwritingSettings = {
 }
 
 type RealismPreset = 'Neat' | 'Normal' | 'Rushed'
+type PenPaperEffectKey = Exclude<
+  keyof PenPaperSettings,
+  'enabled' | 'preset' | 'lineWidthMm'
+>
 
 const realismPresets: Record<
   RealismPreset,
   {
-    baselineJitterMm: number
+    baselineWobbleXHeight: number
     rotationDeg: number
     sizeJitterPct: number
-    gapJitterPct: number
     strengths: Omit<RealismSettings, 'fatigue' | 'scanFilter'>
   }
 > = {
   Neat: {
-    baselineJitterMm: 0.06,
+    baselineWobbleXHeight: 0.06,
     rotationDeg: 0.7,
     sizeJitterPct: 0,
-    gapJitterPct: 5,
     strengths: {
       baselineDrift: { enabled: true, strength: 0.55 },
       lineSlant: { enabled: true, strength: 0.55 },
@@ -83,10 +97,9 @@ const realismPresets: Record<
     },
   },
   Normal: {
-    baselineJitterMm: 0.12,
+    baselineWobbleXHeight: 0.12,
     rotationDeg: 1.5,
     sizeJitterPct: 0,
-    gapJitterPct: 10,
     strengths: {
       baselineDrift: { enabled: true, strength: 1 },
       lineSlant: { enabled: true, strength: 1 },
@@ -97,10 +110,9 @@ const realismPresets: Record<
     },
   },
   Rushed: {
-    baselineJitterMm: 0.35,
+    baselineWobbleXHeight: 0.2,
     rotationDeg: 2.5,
     sizeJitterPct: 1.5,
-    gapJitterPct: 20,
     strengths: {
       baselineDrift: { enabled: true, strength: 1.7 },
       lineSlant: { enabled: true, strength: 1.5 },
@@ -114,6 +126,11 @@ const realismPresets: Record<
 
 function messageFromError(error: unknown) {
   return error instanceof Error ? error.message : 'Could not render the handwriting preview.'
+}
+
+function formatMetricSpread(metric: GlyphMetrics['xHeight']) {
+  if (metric.count === 0) return '—'
+  return `${metric.medianMm.toFixed(2)} mm median · Q1 ${metric.lowerQuartileMm.toFixed(2)} / Q3 ${metric.upperQuartileMm.toFixed(2)} mm · ${metric.count} variants`
 }
 
 function handwrittenPdfFilename(fileName?: string) {
@@ -147,6 +164,7 @@ function splitDocumentText(text: string) {
 function RangeControl({
   label,
   value,
+  displayValue,
   min,
   max,
   step,
@@ -155,6 +173,7 @@ function RangeControl({
 }: {
   label: string
   value: number
+  displayValue?: string
   min: number
   max: number
   step: number
@@ -165,7 +184,7 @@ function RangeControl({
     <label className="writer-range">
       <span className="writer-control-label">
         {label}
-        <strong>{value}{suffix}</strong>
+        <strong>{displayValue ?? value}{suffix}</strong>
       </span>
       <input
         type="range"
@@ -184,11 +203,19 @@ function RealismControl({
   effect,
   onEnabledChange,
   onStrengthChange,
+  min = 0,
+  max = 2,
+  step = 0.05,
+  percentScale = 100,
 }: {
   label: string
   effect: RealismEffect
   onEnabledChange: (enabled: boolean) => void
   onStrengthChange: (strength: number) => void
+  min?: number
+  max?: number
+  step?: number
+  percentScale?: number
 }) {
   return (
     <div className="realism-control">
@@ -201,13 +228,13 @@ function RealismControl({
         <span>{label}</span>
       </label>
       <span className="realism-strength-label">
-        {Math.round(effect.strength * 100)}%
+        {Math.round(effect.strength * percentScale)}%
       </span>
       <input
         type="range"
-        min="0"
-        max="2"
-        step="0.05"
+        min={min}
+        max={max}
+        step={step}
         value={effect.strength}
         aria-label={`${label} strength`}
         disabled={!effect.enabled}
@@ -234,6 +261,45 @@ function PageCanvas({ source }: { source: HTMLCanvasElement }) {
   return <canvas ref={canvasRef} className="writer-canvas" aria-label="Handwriting page preview" />
 }
 
+function cropPageToInk(page: HTMLCanvasElement) {
+  const context = page.getContext('2d', { willReadFrequently: true })
+  if (!context) throw new Error('Could not inspect the handwriting comparison.')
+  const pixels = context.getImageData(0, 0, page.width, page.height)
+  let left = page.width
+  let top = page.height
+  let right = -1
+  let bottom = -1
+  for (let y = 0; y < page.height; y += 1) {
+    for (let x = 0; x < page.width; x += 1) {
+      const offset = (y * page.width + x) * 4
+      const brightness =
+        ((pixels.data[offset] ?? 255) +
+          (pixels.data[offset + 1] ?? 255) +
+          (pixels.data[offset + 2] ?? 255)) /
+        3
+      if (brightness >= 190) continue
+      left = Math.min(left, x)
+      top = Math.min(top, y)
+      right = Math.max(right, x)
+      bottom = Math.max(bottom, y)
+    }
+  }
+  if (right < left || bottom < top) return page
+
+  const padding = 18
+  const x = Math.max(0, left - padding)
+  const y = Math.max(0, top - padding)
+  const width = Math.min(page.width - x, right - left + padding * 2)
+  const height = Math.min(page.height - y, bottom - top + padding * 2)
+  const crop = document.createElement('canvas')
+  crop.width = width
+  crop.height = height
+  const cropContext = crop.getContext('2d')
+  if (!cropContext) throw new Error('Could not create the handwriting comparison.')
+  cropContext.drawImage(page, x, y, width, height, 0, 0, width, height)
+  return crop
+}
+
 function WriterPage() {
   const [text, setText] = useState(DEFAULT_TEXT)
   const [calibrationMessage, setCalibrationMessage] = useState('')
@@ -243,11 +309,35 @@ function WriterPage() {
   const [glyphs, setGlyphs] = useState<ExtractedGlyph[]>([])
   const [glyphsLoaded, setGlyphsLoaded] = useState(false)
   const [glyphLoadError, setGlyphLoadError] = useState('')
+  const [glyphMetrics, setGlyphMetrics] = useState<GlyphMetrics | null>(null)
+  const [glyphMetricsError, setGlyphMetricsError] = useState('')
+  const [realHeightInput, setRealHeightInput] = useState('')
+  const [notebookSpacingInput, setNotebookSpacingInput] = useState('8')
+  const [realStrokeWidthInput, setRealStrokeWidthInput] = useState('')
+  const [physicalCalibrationMessage, setPhysicalCalibrationMessage] = useState('')
+  const [calibrationComparison, setCalibrationComparison] = useState<{
+    before: HTMLCanvasElement[]
+    after: HTMLCanvasElement[]
+  } | null>(null)
+  const [isComparingCalibration, setIsComparingCalibration] = useState(false)
+  const [penPaperComparison, setPenPaperComparison] = useState<{
+    off: HTMLCanvasElement
+    on: HTMLCanvasElement
+    settings: HandwritingSettings
+    glyphs: ExtractedGlyph[]
+    glyphMetrics: GlyphMetrics | null
+    seed: number
+    paragraph: string
+  } | null>(null)
+  const [isComparingPenPaper, setIsComparingPenPaper] = useState(false)
+  const [penPaperCompareError, setPenPaperCompareError] = useState('')
+  const [exportResolutionDpi, setExportResolutionDpi] = useState<200 | 300>(200)
   const [renderError, setRenderError] = useState('')
   const [exportError, setExportError] = useState('')
   const [isExporting, setIsExporting] = useState(false)
   const [isRendering, setIsRendering] = useState(false)
   const [renderedPages, setRenderedPages] = useState<HTMLCanvasElement[]>([])
+  const [renderedPageCount, setRenderedPageCount] = useState(0)
   const [missingCharacters, setMissingCharacters] = useState<string[]>([])
   const [requestedPage, setRequestedPage] = useState(0)
   const [importedDocument, setImportedDocument] =
@@ -274,6 +364,10 @@ function WriterPage() {
   const nextTextBlockId = useRef(1)
 
   const textBlocks = useMemo(() => splitDocumentText(text), [text])
+  const currentParagraph = useMemo(
+    () => textBlocks.find((block) => block.trim())?.trim() ?? '',
+    [textBlocks],
+  )
   const renderContent = useMemo<string | HandwritingContentBlock[]>(() => {
     if (diagrams.length === 0) return text
 
@@ -301,33 +395,88 @@ function WriterPage() {
 
   useEffect(() => {
     let active = true
-    void loadAllStoredGlyphs()
-      .then((storedGlyphs) => {
+    const reloadGlyphs = () => {
+      void loadAllStoredGlyphs()
+        .then((storedGlyphs) => {
+          if (!active) return
+          if (storedGlyphs.length === 0) {
+            setGlyphMetrics(null)
+            setGlyphMetricsError('')
+          }
+          setGlyphs(storedGlyphs)
+          setGlyphLoadError('')
+          setGlyphsLoaded(true)
+        })
+        .catch((error: unknown) => {
+          if (!active) return
+          setGlyphLoadError(messageFromError(error))
+          setGlyphsLoaded(true)
+        })
+    }
+    reloadGlyphs()
+    const unsubscribe = subscribeToGlyphLibraryChanges(reloadGlyphs)
+
+    return () => {
+      active = false
+      unsubscribe()
+    }
+  }, [])
+
+  useEffect(() => {
+    let active = true
+    if (glyphs.length === 0) {
+      return () => {
+        active = false
+      }
+    }
+
+    void measureGlyphMetrics(glyphs)
+      .then((metrics) => {
         if (!active) return
-        setGlyphs(storedGlyphs)
-        setGlyphsLoaded(true)
+        setGlyphMetrics(metrics)
+        setGlyphMetricsError('')
+        if (metrics.xHeightVariationPct !== null) {
+          const defaultVariation = Math.max(
+            1,
+            Math.min(6, metrics.xHeightVariationPct),
+          )
+          setSettings((current) => ({
+            ...current,
+            localStyleProfile: {
+              ...current.localStyleProfile,
+              wordSizeVariationPct: defaultVariation,
+            },
+          }))
+        }
       })
       .catch((error: unknown) => {
         if (!active) return
-        setGlyphLoadError(messageFromError(error))
-        setGlyphsLoaded(true)
+        setGlyphMetrics(null)
+        setGlyphMetricsError(messageFromError(error))
       })
 
     return () => {
       active = false
     }
-  }, [])
+  }, [glyphs])
 
   useEffect(() => {
     if (!glyphsLoaded || glyphLoadError) return
     let active = true
     const timer = window.setTimeout(() => {
       setIsRendering(true)
-      void renderPage(renderContent, settings, glyphs, seed)
+      void renderPage(renderContent, settings, glyphs, seed, {
+        glyphMetrics,
+        pageIndexes: [requestedPage],
+      })
         .then((result) => {
           if (!active) return
           setRenderedPages(result.pages)
+          setRenderedPageCount(result.pageCount)
           setMissingCharacters(result.missingCharacters)
+          if (requestedPage >= result.pageCount) {
+            setRequestedPage(Math.max(0, result.pageCount - 1))
+          }
           setRenderError('')
         })
         .catch((error: unknown) => {
@@ -342,7 +491,16 @@ function WriterPage() {
       active = false
       window.clearTimeout(timer)
     }
-  }, [renderContent, settings, glyphs, seed, glyphsLoaded, glyphLoadError])
+  }, [
+    renderContent,
+    settings,
+    glyphs,
+    glyphMetrics,
+    seed,
+    requestedPage,
+    glyphsLoaded,
+    glyphLoadError,
+  ])
 
   const usableGlyphCount = useMemo(
     () => glyphs.filter((glyph) => !glyph.missing).length,
@@ -358,8 +516,11 @@ function WriterPage() {
       count: counts.get(character) ?? 0,
     }))
   }, [missingCharacters, text])
-  const pageIndex = Math.min(requestedPage, Math.max(0, renderedPages.length - 1))
-  const visiblePage = renderedPages[pageIndex]
+  const pageIndex = Math.min(
+    requestedPage,
+    Math.max(renderedPageCount - 1, 0),
+  )
+  const visiblePage = renderedPages[0]
 
   function updateSetting<Key extends keyof HandwritingSettings>(
     key: Key,
@@ -378,6 +539,127 @@ function WriterPage() {
     }))
   }
 
+  function applyPhysicalCalibration() {
+    setPhysicalCalibrationMessage('')
+    const metrics = glyphMetrics
+    const realHeightMm = Number(realHeightInput)
+    const lineSpacingMm = Number(notebookSpacingInput)
+    const requestedStrokeWidthMm = Number(realStrokeWidthInput)
+    if (
+      !Number.isFinite(realHeightMm) ||
+      realHeightMm <= 0 ||
+      !Number.isFinite(lineSpacingMm) ||
+      lineSpacingMm <= 0 ||
+      (realStrokeWidthInput !== '' &&
+        (!Number.isFinite(requestedStrokeWidthMm) ||
+          requestedStrokeWidthMm <= 0))
+    ) {
+      setPhysicalCalibrationMessage(
+        'Enter a positive lowercase height and line spacing, and a positive stroke width if provided.',
+      )
+      return
+    }
+    if (!metrics || metrics.xHeight.medianMm <= 0) {
+      setPhysicalCalibrationMessage(
+        'Save at least one usable lowercase x-height glyph before calibrating.',
+      )
+      return
+    }
+
+    const measuredXHeight = metrics.xHeight.medianMm
+    const requestedScale = realHeightMm / measuredXHeight
+    const maximumScale =
+      metrics.fullEnvelopeHeightMm > 0
+        ? (lineSpacingMm * 0.9) / metrics.fullEnvelopeHeightMm
+        : Number.POSITIVE_INFINITY
+    const appliedSizeScale = Math.min(requestedScale, maximumScale)
+    const appliedHeightMm = appliedSizeScale * measuredXHeight
+    const lowercaseHeightRatio = appliedHeightMm / lineSpacingMm
+    let inkWeightMm = 0
+    let strokeWidthCapHit = false
+    const strokeWidthUnavailable =
+      realStrokeWidthInput !== '' && metrics.averageStrokeWidthMm === null
+    if (realStrokeWidthInput !== '' && metrics.averageStrokeWidthMm !== null) {
+      const currentStrokeWidthMm =
+        metrics.averageStrokeWidthMm * appliedSizeScale +
+        (settings.localStyleProfile.enabled
+          ? 2 * appliedHeightMm * settings.localStyleProfile.inkSpreadRatio
+          : 0)
+      inkWeightMm = Math.max(
+        -0.3,
+        Math.min(0, (requestedStrokeWidthMm - currentStrokeWidthMm) / 2),
+      )
+      strokeWidthCapHit = currentStrokeWidthMm - requestedStrokeWidthMm > 0.6
+    }
+
+    setSettings((current) => ({
+      ...current,
+      lineSpacingMm,
+      sizeScale: appliedSizeScale,
+      inkWeightMm,
+      physicalCalibration: {
+        realLowercaseHeightMm: appliedHeightMm,
+        measuredMedianXHeightMm: measuredXHeight,
+        appliedSizeScale,
+      },
+      localStyleProfile: {
+        ...current.localStyleProfile,
+        lowercaseHeightRatio,
+        wordSizeVariationPct:
+          metrics.xHeightVariationPct === null
+            ? current.localStyleProfile.wordSizeVariationPct
+            : Math.max(1, Math.min(6, metrics.xHeightVariationPct)),
+      },
+    }))
+    const capHit = appliedSizeScale < requestedScale
+    const messages = [
+      capHit
+        ? `Scale capped to keep the full glyph envelope within 90% of the line spacing; effective lowercase height is ${appliedHeightMm.toFixed(2)} mm.`
+        : `Applied ${appliedHeightMm.toFixed(2)} mm lowercase height at ${lineSpacingMm} mm line spacing.`,
+    ]
+    if (strokeWidthCapHit) {
+      messages.push('Ink erosion reached its −0.3 mm limit before matching the requested stroke width.')
+    }
+    if (strokeWidthUnavailable) {
+      messages.push('Stroke width could not be measured from the saved alpha masks, so no stroke-width correction was applied.')
+    }
+    setPhysicalCalibrationMessage(messages.join(' '))
+    setCalibrationComparison(null)
+  }
+
+  async function comparePhysicalCalibration() {
+    if (!settings.physicalCalibration) return
+    setIsComparingCalibration(true)
+    try {
+      const beforeSettings: HandwritingSettings = {
+        ...settings,
+        sizeScale: 1,
+        inkWeightMm: 0,
+        physicalCalibration: null,
+        localStyleProfile: {
+          ...settings.localStyleProfile,
+          lowercaseHeightRatio: APPROVED_LOCAL_STYLE_PROFILE.lowercaseHeightRatio,
+        },
+      }
+      const [before, after] = await Promise.all([
+        renderPage(APPROVED_SAMPLE_TEXT, beforeSettings, glyphs, seed, {
+          glyphMetrics,
+        }),
+        renderPage(APPROVED_SAMPLE_TEXT, settings, glyphs, seed, {
+          glyphMetrics,
+        }),
+      ])
+      setCalibrationComparison({
+        before: before.pages,
+        after: after.pages,
+      })
+    } catch (error) {
+      setPhysicalCalibrationMessage(messageFromError(error))
+    } finally {
+      setIsComparingCalibration(false)
+    }
+  }
+
   function updateRealism(
     key: keyof RealismSettings,
     patch: { enabled?: boolean; strength?: number },
@@ -389,6 +671,81 @@ function WriterPage() {
         [key]: { ...current.realism[key], ...patch },
       },
     }))
+  }
+
+  function updatePenPaperEffect<Key extends PenPaperEffectKey>(
+    key: Key,
+    patch: Partial<PenPaperSettings[Key]>,
+  ) {
+    setSettings((current) => ({
+      ...current,
+      penPaper: {
+        ...current.penPaper,
+        [key]: {
+          ...current.penPaper[key],
+          ...patch,
+        },
+      },
+    }))
+  }
+
+  function applyPenPreset(preset: PenPreset) {
+    const config = PEN_PRESETS[preset]
+    setSettings((current) => ({
+      ...current,
+      penPaper: {
+        ...current.penPaper,
+        preset,
+        lineWidthMm: config.lineWidthMm,
+        widthVariation: {
+          ...current.penPaper.widthVariation,
+          strength: config.widthVariationStrength,
+        },
+      },
+    }))
+  }
+
+  async function comparePenPaper() {
+    const paragraph = currentParagraph
+    if (!paragraph) return
+    setPenPaperCompareError('')
+    setIsComparingPenPaper(true)
+    try {
+      const [withoutLayer, withLayer] = await Promise.all([
+        renderPage(
+          paragraph,
+          { ...settings, penPaper: { ...settings.penPaper, enabled: false } },
+          glyphs,
+          seed,
+          { glyphMetrics, pageIndexes: [0] },
+        ),
+        renderPage(
+          paragraph,
+          { ...settings, penPaper: { ...settings.penPaper, enabled: true } },
+          glyphs,
+          seed,
+          { glyphMetrics, pageIndexes: [0] },
+        ),
+      ])
+      const offPage = withoutLayer.pages[0]
+      const onPage = withLayer.pages[0]
+      if (!offPage || !onPage) {
+        throw new Error('The paragraph could not be rendered for comparison.')
+      }
+      setPenPaperComparison({
+        off: cropPageToInk(offPage),
+        on: cropPageToInk(onPage),
+        settings,
+        glyphs,
+        glyphMetrics,
+        seed,
+        paragraph,
+      })
+    } catch (error) {
+      setPenPaperCompareError(messageFromError(error))
+    } finally {
+      setIsComparingPenPaper(false)
+    }
   }
 
   function updateLocalStyleProfile<Key extends keyof LocalStyleProfile>(
@@ -533,10 +890,9 @@ function WriterPage() {
     setActivePreset(preset)
     setSettings((current) => ({
       ...current,
-      baselineJitterMm: config.baselineJitterMm,
+      baselineWobbleXHeight: config.baselineWobbleXHeight,
       rotationDeg: config.rotationDeg,
       sizeJitterPct: config.sizeJitterPct,
-      gapJitterPct: config.gapJitterPct,
       realism: {
         ...current.realism,
         ...config.strengths,
@@ -617,25 +973,33 @@ function WriterPage() {
     setExportError('')
     setExportProgress({
       currentPage: 0,
-      totalPages: renderedPages.length,
-      message: 'Preparing PDF…',
+      totalPages: renderedPageCount,
+      message: `Preparing ${exportResolutionDpi} dpi PDF…`,
     })
     try {
       const { PDFDocument } = await import('pdf-lib')
       const pdf = await PDFDocument.create()
-      for (const [index, canvas] of renderedPages.entries()) {
-        setExportProgress({
-          currentPage: index,
-          totalPages: renderedPages.length,
-          message: `Encoding page ${index + 1} of ${renderedPages.length}…`,
-        })
-        const pngBlob = await new Promise<Blob>((resolve, reject) => {
-          canvas.toBlob((blob) => {
-            if (blob) resolve(blob)
-            else reject(new Error('Could not encode the handwriting preview.'))
-          }, 'image/png')
-        })
-        const image = await pdf.embedPng(await pngBlob.arrayBuffer())
+      await renderPage(renderContent, settings, glyphs, seed, {
+        pixelsPerMm: exportResolutionDpi / 25.4,
+        collectPages: false,
+        glyphMetrics,
+        onPageRendered: async (canvas, pageIndex, pageCount) => {
+          setExportProgress({
+            currentPage: pageIndex,
+            totalPages: pageCount,
+            message: `Rendering and encoding page ${pageIndex + 1} of ${pageCount}…`,
+          })
+          const jpegBlob = await new Promise<Blob>((resolve, reject) => {
+            canvas.toBlob(
+              (blob) => {
+                if (blob) resolve(blob)
+                else reject(new Error('Could not encode the handwriting page.'))
+              },
+              'image/jpeg',
+              0.96,
+            )
+          })
+          const image = await pdf.embedJpg(await jpegBlob.arrayBuffer())
         const page = pdf.addPage([
           STENCIL_LAYOUT.page.widthPt,
           STENCIL_LAYOUT.page.heightPt,
@@ -646,16 +1010,17 @@ function WriterPage() {
           width: page.getWidth(),
           height: page.getHeight(),
         })
-        setExportProgress({
-          currentPage: index + 1,
-          totalPages: renderedPages.length,
-          message: `Added page ${index + 1} of ${renderedPages.length}.`,
-        })
-      }
+          setExportProgress({
+            currentPage: pageIndex + 1,
+            totalPages: pageCount,
+            message: `Added page ${pageIndex + 1} of ${pageCount}.`,
+          })
+        },
+      })
 
       setExportProgress({
-        currentPage: renderedPages.length,
-        totalPages: renderedPages.length,
+        currentPage: renderedPageCount,
+        totalPages: renderedPageCount,
         message: 'Saving PDF…',
       })
       const pdfBytes = await pdf.save()
@@ -936,6 +1301,129 @@ function WriterPage() {
             />
           </div>
 
+          <fieldset className="writer-fieldset physical-calibration-fieldset">
+            <legend>Calibrate to my real handwriting</legend>
+            <p className="local-style-note">
+              Measurements use every saved glyph variant. Calibration scales
+              the existing images only while rendering; stored glyphs are not
+              changed.
+            </p>
+            {glyphMetricsError && (
+              <p className="writer-error" role="alert">{glyphMetricsError}</p>
+            )}
+            {glyphMetrics ? (
+              <dl className="glyph-metrics-list">
+                <div>
+                  <dt>Lowercase x-height</dt>
+                  <dd>{formatMetricSpread(glyphMetrics.xHeight)}</dd>
+                </div>
+                <div>
+                  <dt>Ascender height</dt>
+                  <dd>{formatMetricSpread(glyphMetrics.ascenderHeight)}</dd>
+                </div>
+                <div>
+                  <dt>Capital height</dt>
+                  <dd>{formatMetricSpread(glyphMetrics.capitalHeight)}</dd>
+                </div>
+                <div>
+                  <dt>Descender depth</dt>
+                  <dd>{formatMetricSpread(glyphMetrics.descenderDepth)}</dd>
+                </div>
+                <div>
+                  <dt>Average stroke width</dt>
+                  <dd>
+                    {glyphMetrics.averageStrokeWidthMm === null
+                      ? '—'
+                      : `${glyphMetrics.averageStrokeWidthMm.toFixed(2)} mm`}
+                  </dd>
+                </div>
+                <div>
+                  <dt>X-height variation (IQR)</dt>
+                  <dd>
+                    {glyphMetrics.xHeightVariationPct === null
+                      ? '—'
+                      : `${glyphMetrics.xHeightVariationPct.toFixed(1)}%`}
+                  </dd>
+                </div>
+              </dl>
+            ) : (
+              !glyphMetricsError && (
+                <p className="local-style-note">
+                  {glyphsLoaded
+                    ? 'Save lowercase, ascender, capital, and descender glyphs to measure your library.'
+                    : 'Loading saved handwriting measurements…'}
+                </p>
+              )
+            )}
+            <div className="calibration-input-grid">
+              <label>
+                <span>My real lowercase height (mm)</span>
+                <input
+                  type="number"
+                  min="0.1"
+                  max="30"
+                  step="0.1"
+                  value={realHeightInput}
+                  onChange={(event) => setRealHeightInput(event.currentTarget.value)}
+                />
+              </label>
+              <label>
+                <span>Notebook line spacing (mm)</span>
+                <input
+                  type="number"
+                  min="1"
+                  max="30"
+                  step="0.5"
+                  value={notebookSpacingInput}
+                  onChange={(event) => setNotebookSpacingInput(event.currentTarget.value)}
+                />
+              </label>
+              <label>
+                <span>My real stroke width (mm) · optional</span>
+                <input
+                  type="number"
+                  min="0.01"
+                  max="5"
+                  step="0.01"
+                  value={realStrokeWidthInput}
+                  onChange={(event) => setRealStrokeWidthInput(event.currentTarget.value)}
+                />
+              </label>
+            </div>
+            <RangeControl
+              label="Ink weight"
+              value={settings.inkWeightMm}
+              min={-0.3}
+              max={0.3}
+              step={0.01}
+              suffix=" mm"
+              onChange={(value) => updateSetting('inkWeightMm', value)}
+            />
+            <button
+              className="sample-lines-button"
+              type="button"
+              disabled={
+                !glyphMetrics ||
+                glyphMetrics.xHeight.count === 0 ||
+                realHeightInput === ''
+              }
+              onClick={applyPhysicalCalibration}
+            >
+              Apply
+            </button>
+            {physicalCalibrationMessage && (
+              <p className="local-style-note" role="status">
+                {physicalCalibrationMessage}
+              </p>
+            )}
+            {settings.physicalCalibration && (
+              <p className="local-style-note">
+                Calibrated lowercase target: {settings.physicalCalibration.realLowercaseHeightMm.toFixed(2)} mm
+                {' '}({settings.localStyleProfile.lowercaseHeightRatio.toFixed(3)}× line spacing).
+              </p>
+            )}
+          </fieldset>
+
           <fieldset className="writer-fieldset">
             <legend>Margins · mm</legend>
             <div className="writer-margin-grid">
@@ -961,13 +1449,14 @@ function WriterPage() {
             <legend>Natural variation</legend>
             <div className="writer-jitter-grid">
               <RangeControl
-                label="Baseline jitter"
-                value={settings.baselineJitterMm}
+                label="Baseline wobble (× x-height)"
+                value={settings.baselineWobbleXHeight}
+                displayValue={settings.baselineWobbleXHeight.toFixed(2)}
                 min={0}
-                max={1}
+                max={0.5}
                 step={0.01}
-                suffix=" mm"
-                onChange={(value) => updateSetting('baselineJitterMm', value)}
+                suffix=""
+                onChange={(value) => updateSetting('baselineWobbleXHeight', value)}
               />
               <RangeControl
                 label="Rotation"
@@ -986,15 +1475,6 @@ function WriterPage() {
                 step={1}
                 suffix="%"
                 onChange={(value) => updateSetting('sizeJitterPct', value)}
-              />
-              <RangeControl
-                label="Gap jitter"
-                value={settings.gapJitterPct}
-                min={0}
-                max={25}
-                step={1}
-                suffix="%"
-                onChange={(value) => updateSetting('gapJitterPct', value)}
               />
             </div>
           </fieldset>
@@ -1099,7 +1579,10 @@ function WriterPage() {
               <input
                 type="checkbox"
                 checked={settings.realism.scanFilter.varyInkColor}
-                disabled={!settings.realism.scanFilter.enabled}
+                disabled={
+                  !settings.realism.scanFilter.enabled ||
+                  settings.penPaper.enabled
+                }
                 onChange={(event) =>
                   setSettings((current) => ({
                     ...current,
@@ -1115,6 +1598,201 @@ function WriterPage() {
               />
               <span>Vary blue-black ink by word</span>
             </label>
+          </fieldset>
+
+          <fieldset className="writer-fieldset pen-paper-fieldset">
+            <legend>Pen &amp; Paper</legend>
+            <label className="writer-toggle">
+              <input
+                type="checkbox"
+                checked={settings.penPaper.enabled}
+                onChange={(event) =>
+                  setSettings((current) => ({
+                    ...current,
+                    penPaper: {
+                      ...current.penPaper,
+                      enabled: event.currentTarget.checked,
+                    },
+                  }))
+                }
+              />
+              <span>Enable the Pen &amp; Paper realism layer</span>
+            </label>
+            <p className="local-style-note">
+              Each glyph gets deterministic pressure, edge, wobble, and shape
+              treatment. Saved scans remain unchanged.
+            </p>
+            <p className="local-style-note">
+              The selected pen preset supplies the ink palette while enabled;
+              the existing ink colour and per-word tint apply when this layer is off.
+            </p>
+            <div className="realism-preset-row" role="group" aria-label="Pen preset">
+              {(Object.keys(PEN_PRESETS) as PenPreset[]).map((preset) => (
+                <button
+                  type="button"
+                  key={preset}
+                  aria-pressed={settings.penPaper.preset === preset}
+                  disabled={!settings.penPaper.enabled}
+                  onClick={() => applyPenPreset(preset)}
+                >
+                  {preset}
+                </button>
+              ))}
+            </div>
+            <div className="realism-grid">
+              <RealismControl
+                label="Stroke width target"
+                effect={settings.penPaper.strokeWidth}
+                onEnabledChange={(enabled) =>
+                  updatePenPaperEffect('strokeWidth', { enabled })
+                }
+                onStrengthChange={(strength) =>
+                  updatePenPaperEffect('strokeWidth', { strength })
+                }
+              />
+              <RealismControl
+                label="Width variation"
+                effect={settings.penPaper.widthVariation}
+                onEnabledChange={(enabled) =>
+                  updatePenPaperEffect('widthVariation', { enabled })
+                }
+                onStrengthChange={(strength) =>
+                  updatePenPaperEffect('widthVariation', { strength })
+                }
+              />
+              <RealismControl
+                label="Edge roughness"
+                effect={settings.penPaper.edgeRoughness}
+                onEnabledChange={(enabled) =>
+                  updatePenPaperEffect('edgeRoughness', { enabled })
+                }
+                onStrengthChange={(strength) =>
+                  updatePenPaperEffect('edgeRoughness', { strength })
+                }
+              />
+              <RealismControl
+                label="Hand wobble"
+                effect={settings.penPaper.handWobble}
+                onEnabledChange={(enabled) =>
+                  updatePenPaperEffect('handWobble', { enabled })
+                }
+                onStrengthChange={(strength) =>
+                  updatePenPaperEffect('handWobble', { strength })
+                }
+              />
+              <RealismControl
+                label="Per-instance shape"
+                effect={settings.penPaper.shapeChange}
+                onEnabledChange={(enabled) =>
+                  updatePenPaperEffect('shapeChange', { enabled })
+                }
+                onStrengthChange={(strength) =>
+                  updatePenPaperEffect('shapeChange', { strength })
+                }
+              />
+              <RealismControl
+                label="Ink skip & pooling"
+                effect={settings.penPaper.inkSkipPooling}
+                onEnabledChange={(enabled) =>
+                  updatePenPaperEffect('inkSkipPooling', { enabled })
+                }
+                onStrengthChange={(strength) =>
+                  updatePenPaperEffect('inkSkipPooling', { strength })
+                }
+              />
+              <RealismControl
+                label="Paper fibre"
+                effect={settings.penPaper.paperFibre}
+                min={0}
+                max={0.2}
+                step={0.01}
+                onEnabledChange={(enabled) =>
+                  updatePenPaperEffect('paperFibre', { enabled })
+                }
+                onStrengthChange={(strength) =>
+                  updatePenPaperEffect('paperFibre', { strength })
+                }
+              />
+              <RealismControl
+                label="Paper warmth"
+                effect={settings.penPaper.paperWarmth}
+                min={0}
+                max={0.35}
+                step={0.01}
+                onEnabledChange={(enabled) =>
+                  updatePenPaperEffect('paperWarmth', { enabled })
+                }
+                onStrengthChange={(strength) =>
+                  updatePenPaperEffect('paperWarmth', { strength })
+                }
+              />
+              <RealismControl
+                label="Printed line variation"
+                effect={settings.penPaper.printedLines}
+                onEnabledChange={(enabled) =>
+                  updatePenPaperEffect('printedLines', { enabled })
+                }
+                onStrengthChange={(strength) =>
+                  updatePenPaperEffect('printedLines', { strength })
+                }
+              />
+            </div>
+            <RangeControl
+              label="Pen line width (mm)"
+              value={settings.penPaper.lineWidthMm}
+              min={0.1}
+              max={1}
+              step={0.01}
+              suffix=" mm"
+              onChange={(value) =>
+                setSettings((current) => ({
+                  ...current,
+                  penPaper: { ...current.penPaper, lineWidthMm: value },
+                }))
+              }
+            />
+            <RangeControl
+              label="Ink skip probability"
+              value={settings.penPaper.inkSkipPooling.skipProbability * 100}
+              min={0}
+              max={10}
+              step={0.5}
+              suffix="%"
+              onChange={(value) =>
+                updatePenPaperEffect('inkSkipPooling', {
+                  skipProbability: value / 100,
+                })
+              }
+            />
+            <label className="writer-select-control">
+              <span className="writer-control-label">Export resolution</span>
+              <select
+                value={exportResolutionDpi}
+                onChange={(event) =>
+                  setExportResolutionDpi(
+                    Number(event.currentTarget.value) === 300 ? 300 : 200,
+                  )
+                }
+              >
+                <option value={200}>200 dpi</option>
+                <option value={300}>300 dpi</option>
+              </select>
+            </label>
+            <button
+              className="sample-lines-button"
+              type="button"
+              disabled={
+                isComparingPenPaper ||
+                glyphs.length === 0 ||
+                !textBlocks.some((block) => block.trim())
+              }
+              onClick={() => void comparePenPaper()}
+            >
+              {isComparingPenPaper ? 'Rendering comparison…' : 'Compare paragraph'}
+            </button>
+            {penPaperCompareError && (
+              <p className="writer-error" role="alert">{penPaperCompareError}</p>
+            )}
           </fieldset>
 
           <fieldset className="writer-fieldset local-style-fieldset">
@@ -1142,6 +1820,8 @@ function WriterPage() {
               ).toFixed(1)} mm at the current {settings.lineSpacingMm} mm line
               spacing. Tall and descending glyphs can cap the rendered size to
               preserve room inside each line.
+              {' '}The photo’s measured slant is informational; a fresh session
+              starts at 0° until you calibrate.
             </p>
             {settings.localStyleProfile.enabled && (
               <>
@@ -1178,8 +1858,8 @@ function WriterPage() {
                   <RangeControl
                     label="Lowercase height"
                     value={settings.localStyleProfile.lowercaseHeightRatio * 100}
-                    min={30}
-                    max={55}
+                    min={settings.physicalCalibration ? 1 : 30}
+                    max={settings.physicalCalibration ? 90 : 55}
                     step={1}
                     suffix={`% · ${(settings.lineSpacingMm * settings.localStyleProfile.lowercaseHeightRatio).toFixed(1)} mm`}
                     onChange={(value) =>
@@ -1195,17 +1875,6 @@ function WriterPage() {
                     suffix="°"
                     onChange={(value) =>
                       updateLocalStyleProfile('slantDeg', value)
-                    }
-                  />
-                  <RangeControl
-                    label="Word spacing"
-                    value={settings.localStyleProfile.wordSpacingMultiplier}
-                    min={0.5}
-                    max={1.5}
-                    step={0.01}
-                    suffix="×"
-                    onChange={(value) =>
-                      updateLocalStyleProfile('wordSpacingMultiplier', value)
                     }
                   />
                   <RangeControl
@@ -1298,37 +1967,37 @@ function WriterPage() {
             <RangeControl
               label="Size scale"
               value={settings.sizeScale}
-              min={0.7}
-              max={1.4}
+              min={0.1}
+              max={3}
               step={0.01}
               suffix="×"
               onChange={(value) => updateSetting('sizeScale', value)}
             />
             <RangeControl
-              label="Word space"
-              value={settings.wordSpaceScale}
-              min={0.8}
-              max={2.5}
+              label="Word gap (× x-height)"
+              value={settings.wordGapXHeight}
+              displayValue={settings.wordGapXHeight.toFixed(1)}
+              min={1}
+              max={5}
               step={0.1}
-              suffix="× n"
-              onChange={(value) => updateSetting('wordSpaceScale', value)}
+              suffix=""
+              onChange={(value) => updateSetting('wordGapXHeight', value)}
             />
-            <label className="writer-range">
-              <span className="writer-control-label">
-                Side gap <strong>{settings.sideGapMm.toFixed(1)} mm</strong>
-              </span>
-              <input
-                type="range"
-                min="0.2"
-                max="1.5"
-                step="0.1"
-                value={settings.sideGapMm}
-                onChange={(event) =>
-                  updateSetting('sideGapMm', Number(event.currentTarget.value))
-                }
-              />
-            </label>
+            <RangeControl
+              label="Letter gap (× x-height)"
+              value={settings.letterGapXHeight}
+              displayValue={settings.letterGapXHeight.toFixed(2)}
+              min={0}
+              max={0.8}
+              step={0.01}
+              suffix=""
+              onChange={(value) => updateSetting('letterGapXHeight', value)}
+            />
           </div>
+          <p className="local-style-note">
+            Word gaps vary by ±25% from the seeded layout. Sentence punctuation
+            stays attached without a leading word gap.
+          </p>
 
           <div className="writer-color-row">
             <label htmlFor="ink-color">Ink colour</label>
@@ -1336,6 +2005,7 @@ function WriterPage() {
               id="ink-color"
               type="color"
               value={settings.inkColor}
+              disabled={settings.penPaper.enabled}
               onChange={(event) => updateSetting('inkColor', event.currentTarget.value)}
             />
             <span>{settings.inkColor.toUpperCase()}</span>
@@ -1364,7 +2034,7 @@ function WriterPage() {
                   isAddingDiagram ||
                   isImportingDocument ||
                   isRendering ||
-                  renderedPages.length === 0
+                  renderedPageCount === 0
                 }
               >
                 {isExporting
@@ -1382,13 +2052,13 @@ function WriterPage() {
                 >
                   ‹
                 </button>
-                <span>Page {pageIndex + 1} of {Math.max(renderedPages.length, 1)}</span>
+                <span>Page {pageIndex + 1} of {Math.max(renderedPageCount, 1)}</span>
                 <button
                   type="button"
                   aria-label="Next page"
-                  disabled={pageIndex >= renderedPages.length - 1}
+                  disabled={pageIndex >= renderedPageCount - 1}
                   onClick={() =>
-                    setRequestedPage(Math.min(renderedPages.length - 1, pageIndex + 1))
+                    setRequestedPage(Math.min(renderedPageCount - 1, pageIndex + 1))
                   }
                 >
                   ›
@@ -1419,6 +2089,78 @@ function WriterPage() {
             <div className="writer-empty-page">
               {glyphsLoaded ? 'Preparing your page…' : 'Loading your glyph library…'}
             </div>
+          )}
+
+          {settings.physicalCalibration && (
+            <section className="calibration-comparison-section">
+              <div className="calibration-comparison-heading">
+                <div>
+                  <p className="section-eyebrow">APPROVED SAMPLE · A4</p>
+                  <h3>Calibration comparison</h3>
+                </div>
+                <button
+                  className="export-preview-button"
+                  type="button"
+                  onClick={() => void comparePhysicalCalibration()}
+                  disabled={isComparingCalibration || glyphs.length === 0}
+                >
+                  {isComparingCalibration ? 'Rendering…' : 'Compare approved lines'}
+                </button>
+              </div>
+              {calibrationComparison ? (
+                <div className="calibration-comparison">
+                  {[
+                    { label: 'Before', pages: calibrationComparison.before },
+                    { label: 'After', pages: calibrationComparison.after },
+                  ].map(({ label, pages }) => (
+                    <div className="calibration-comparison-item" key={label}>
+                      <strong>{label}</strong>
+                      {pages[0] ? (
+                        <div className="writer-paper">
+                          <PageCanvas source={pages[0]} />
+                        </div>
+                      ) : (
+                        <div className="writer-empty-page">No preview page</div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="local-style-note">
+                  Render the three approved lines with the original profile and
+                  your physical calibration, side by side.
+                </p>
+              )}
+            </section>
+          )}
+
+          {penPaperComparison &&
+            penPaperComparison.settings === settings &&
+            penPaperComparison.glyphs === glyphs &&
+            penPaperComparison.glyphMetrics === glyphMetrics &&
+            penPaperComparison.seed === seed &&
+            penPaperComparison.paragraph === currentParagraph && (
+            <section className="pen-paper-comparison-section">
+              <div className="calibration-comparison-heading">
+                <div>
+                  <p className="section-eyebrow">FIRST PARAGRAPH · 100% PIXELS</p>
+                  <h3>Pen &amp; Paper comparison</h3>
+                </div>
+              </div>
+              <div className="pen-paper-comparison">
+                {[
+                  { label: 'Layer off', canvas: penPaperComparison.off },
+                  { label: 'Layer on', canvas: penPaperComparison.on },
+                ].map(({ label, canvas }) => (
+                  <div className="pen-paper-comparison-item" key={label}>
+                    <strong>{label}</strong>
+                    <div className="pen-paper-compare-scroll">
+                      <PageCanvas source={canvas} />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
           )}
 
           {missingCharacterCounts.length > 0 && (
