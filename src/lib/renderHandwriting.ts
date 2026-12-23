@@ -4,6 +4,7 @@ import type { ExtractedGlyph } from './scanStencil'
 import { PIXELS_PER_MM } from './stencilCoordinates'
 import type { GlyphMetrics } from './glyphMetrics'
 import {
+  drawGridLines,
   drawPaperFibre,
   drawRuledLines,
   paperBaseColor,
@@ -24,13 +25,18 @@ export type RealismSettings = {
   variantChoice: RealismEffect
   ink: RealismEffect
   fatigue: RealismEffect
+  correlation: RealismEffect
   scanFilter: RealismEffect & {
     varyInkColor: boolean
   }
 }
 
+export type GlyphSourceMix = 'stencil' | 'notes' | 'blended'
+
 export type HandwritingSettings = {
-  paper: 'plain' | 'ruled'
+  paper: 'plain' | 'ruled' | 'grid'
+  gridSizeMm: number
+  sourceMix: GlyphSourceMix
   lineSpacingMm: number
   marginsMm: {
     left: number
@@ -205,6 +211,7 @@ function validateSettings(settings: HandwritingSettings) {
   const { marginsMm, realism } = settings
   const numericValues = [
     settings.lineSpacingMm,
+    settings.gridSizeMm,
     settings.wordGapXHeight,
     settings.letterGapXHeight,
     settings.baselineWobbleXHeight,
@@ -247,6 +254,9 @@ function validateSettings(settings: HandwritingSettings) {
   }
   if (settings.lineSpacingMm <= 0) {
     throw new Error('Line spacing must be greater than zero.')
+  }
+  if (settings.gridSizeMm < 2 || settings.gridSizeMm > 25) {
+    throw new Error('Grid square size must be between 2 mm and 25 mm.')
   }
   if (
     settings.inkWeightMm < -0.3 ||
@@ -642,10 +652,72 @@ function appendGlyph(
   line.lastGlyph = placedGlyph
 }
 
+type WritingStateSnapshot = {
+  /** Smoothly drifting neat (-1) to quick (+1) latent state */
+  pace: number
+  /** Smooth multiplicative size factor */
+  sizeFactor: number
+  /** Smooth slant offset in degrees */
+  slantDeg: number
+  /** Smooth spacing multiplier */
+  spacingFactor: number
+  /** True during occasional brief rushed bursts */
+  rushedBurst: boolean
+}
+
+function createWritingStateProcess(random: () => number, strength: number) {
+  let pace = 0
+  let sizeDrift = 0
+  let slantDrift = 0
+  let spacingDrift = 0
+  let burstRemaining = 0
+
+  return {
+    stepWord(): WritingStateSnapshot {
+      if (strength <= 0) {
+        return {
+          pace: 0,
+          sizeFactor: 1,
+          slantDeg: 0,
+          spacingFactor: 1,
+          rushedBurst: false,
+        }
+      }
+      // AR(1) / Ornstein-Uhlenbeck updates so adjacent words and lines correlate
+      pace = 0.86 * pace + Math.sqrt(1 - 0.86 ** 2) * randomNormal(random)
+      sizeDrift = 0.82 * sizeDrift + Math.sqrt(1 - 0.82 ** 2) * randomNormal(random)
+      slantDrift = 0.85 * slantDrift + Math.sqrt(1 - 0.85 ** 2) * randomNormal(random)
+      spacingDrift = 0.8 * spacingDrift + Math.sqrt(1 - 0.8 ** 2) * randomNormal(random)
+
+      if (burstRemaining > 0) {
+        burstRemaining -= 1
+      } else if (random() < 0.055 * strength) {
+        burstRemaining = 2 + Math.floor(random() * 4)
+      }
+      const rushedBurst = burstRemaining > 0
+      const effectivePace = Math.max(
+        -2,
+        Math.min(2, pace + (rushedBurst ? 0.95 : 0)),
+      )
+      return {
+        pace: effectivePace,
+        sizeFactor: 1 + (sizeDrift * 0.028 - effectivePace * 0.012) * strength,
+        slantDeg: (slantDrift * 0.55 + effectivePace * 0.45) * strength,
+        spacingFactor: Math.max(
+          0.78,
+          Math.min(1.3, 1 + (spacingDrift * 0.06 - effectivePace * 0.05) * strength),
+        ),
+        rushedBurst,
+      }
+    },
+  }
+}
+
 function makeWordStyle(
   random: () => number,
   wordId: number,
   settings: HandwritingSettings,
+  state?: WritingStateSnapshot,
 ): WordStyle {
   const { realism } = settings
   const wordSize = enabledAmount(
@@ -661,8 +733,9 @@ function makeWordStyle(
 
   return {
     id: wordId,
-    sizeFactor: 1 + randomSigned(random, wordSize),
-    rotationDeg: randomSigned(random, slant),
+    sizeFactor:
+      (1 + randomSigned(random, wordSize)) * (state?.sizeFactor ?? 1),
+    rotationDeg: randomSigned(random, slant) + (state?.slantDeg ?? 0),
     inkDensity: 1 + randomSigned(random, inkDensity),
     inkColor: varyColorBrightness(
       settings.inkColor,
@@ -801,7 +874,7 @@ export async function renderPage(
     : settings.sizeScale * profileSizeScale
 
   const missingCharacters = new Set<string>()
-  const variantHistory = new Map<string, number[]>()
+  const variantHistory = new Map<string, string[]>()
   let glyphInstanceIndex = 0
   const measuredXHeightMm = options.glyphMetrics?.xHeight.medianMm ?? 0
   const xHeightMm =
@@ -820,12 +893,81 @@ export async function renderPage(
     return emptyLine(startOffsetMm)
   }
 
+  function poolForCharacter(character: string): ExtractedGlyph[] {
+    const all = glyphsByCharacter.get(character)
+    if (!all || all.length === 0) return []
+    if (settings.sourceMix === 'stencil') {
+      const stencilOnly = all.filter((g) => (g.source ?? 'stencil') === 'stencil')
+      return stencilOnly.length > 0 ? stencilOnly : all
+    }
+    if (settings.sourceMix === 'notes') {
+      const notesOnly = all.filter((g) => (g.source ?? 'stencil') === 'notes')
+      return notesOnly.length > 0 ? notesOnly : all
+    }
+    return all
+  }
+
+  function pickWeightedVariant(
+    candidates: ExtractedGlyph[],
+    context: {
+      positionInWord: 'start' | 'middle' | 'end'
+      leftNeighborLabel?: string
+      rightNeighborLabel?: string
+      targetHeightFactor?: number
+    },
+  ): ExtractedGlyph | undefined {
+    if (candidates.length === 0) return undefined
+    if (candidates.length === 1) return candidates[0]
+
+    const meanHeight =
+      candidates.reduce((sum, g) => sum + g.hMm, 0) / candidates.length
+    const targetHeight = meanHeight * (context.targetHeightFactor ?? 1)
+    const weights = candidates.map((glyph) => {
+      let weight = 1
+      if (glyph.positionInWord && glyph.positionInWord === context.positionInWord) {
+        weight *= 2.2
+      }
+      if (
+        context.leftNeighborLabel &&
+        glyph.leftNeighborLabel === context.leftNeighborLabel
+      ) {
+        weight *= 1.8
+      }
+      if (
+        context.rightNeighborLabel &&
+        glyph.rightNeighborLabel === context.rightNeighborLabel
+      ) {
+        weight *= 1.8
+      }
+      if (targetHeight > 0 && glyph.hMm > 0) {
+        const relativeDiff = Math.abs(glyph.hMm - targetHeight) / targetHeight
+        weight *= Math.max(0.4, 1.3 - relativeDiff)
+      }
+      return weight
+    })
+    const totalWeight = weights.reduce((sum, w) => sum + w, 0)
+    if (totalWeight <= 0) {
+      return candidates[Math.floor(random() * candidates.length)]
+    }
+    let pick = random() * totalWeight
+    for (let i = 0; i < candidates.length; i += 1) {
+      pick -= weights[i] ?? 0
+      if (pick <= 0) return candidates[i]
+    }
+    return candidates[candidates.length - 1]
+  }
+
   function makeGlyphInstance(
     character: string,
     word: WordStyle,
+    context: {
+      positionInWord: 'start' | 'middle' | 'end'
+      leftNeighborLabel?: string
+      rightNeighborLabel?: string
+    },
   ): GlyphInstance | undefined {
-    const variants = glyphsByCharacter.get(character)
-    if (!variants || variants.length === 0) {
+    const variants = poolForCharacter(character)
+    if (variants.length === 0) {
       missingCharacters.add(character)
       return undefined
     }
@@ -838,18 +980,21 @@ export async function renderPage(
       )
       const recent = historyDepth > 0 ? history.slice(-historyDepth) : []
       const notRecentlyUsed = variants.filter(
-        (glyph) => !recent.includes(glyph.variant ?? 1),
+        (glyph) => !recent.includes(glyph.id),
       )
       if (notRecentlyUsed.length > 0) {
         candidates = notRecentlyUsed
       } else {
         const notAdjacent = variants.filter(
-          (glyph) => (glyph.variant ?? 1) !== recent[recent.length - 1],
+          (glyph) => glyph.id !== recent[recent.length - 1],
         )
         if (notAdjacent.length > 0) candidates = notAdjacent
       }
     }
-    const chosen = candidates[Math.floor(random() * candidates.length)]
+    const chosen = pickWeightedVariant(candidates, {
+      ...context,
+      targetHeightFactor: word.sizeFactor,
+    })
     if (!chosen) return undefined
 
     const instanceSeed = deriveInstanceSeed(
@@ -860,7 +1005,7 @@ export async function renderPage(
     glyphInstanceIndex += 1
     if (settings.realism.variantChoice.enabled) {
       const recent = variantHistory.get(character) ?? []
-      variantHistory.set(character, [...recent, chosen.variant ?? 1].slice(-4))
+      variantHistory.set(character, [...recent, chosen.id].slice(-6))
     }
 
     const wordGlyphSize = enabledAmount(settings.realism.wordSize, 0.015)
@@ -913,6 +1058,12 @@ export async function renderPage(
     currentLine = makeLine()
   }
 
+  const correlationStrength = enabledAmount(settings.realism.correlation, 1)
+  const writingStateProcess = createWritingStateProcess(
+    random,
+    correlationStrength,
+  )
+
   async function appendTextBlock(text: string) {
     const normalizedText = text.replace(/\r\n?/g, '\n').replace(/\t/g, '    ')
     const tokens = normalizedText.match(/\n| +|[^ \n]+/gu) ?? []
@@ -938,11 +1089,26 @@ export async function renderPage(
           punctuationNeedsSingleSpace = false
         }
 
-        const word = makeWordStyle(random, nextWordId++, settings)
+        const writingState = writingStateProcess.stepWord()
+        const word = makeWordStyle(random, nextWordId++, settings, writingState)
+        const partChars = Array.from(part)
         const wordInstances: GlyphInstance[] = []
-        for (const character of Array.from(part)) {
-          const instance = makeGlyphInstance(character, word)
-          if (instance) wordInstances.push(instance)
+        for (const [charIndex, character] of partChars.entries()) {
+          const positionInWord: 'start' | 'middle' | 'end' =
+            charIndex === 0
+              ? 'start'
+              : charIndex === partChars.length - 1
+                ? 'end'
+                : 'middle'
+          const instance = makeGlyphInstance(character, word, {
+            positionInWord,
+            leftNeighborLabel: partChars[charIndex - 1],
+            rightNeighborLabel: partChars[charIndex + 1],
+          })
+          if (instance) {
+            instance.gapMm = letterGapMm * writingState.spacingFactor
+            wordInstances.push(instance)
+          }
         }
         if (wordInstances.length === 0) {
           pendingSpaces = ENDS_WITH_PUNCTUATION.test(part) ? 1 : 0
@@ -1127,6 +1293,16 @@ export async function renderPage(
         STENCIL_LAYOUT.page,
         settings.marginsMm,
         settings.lineSpacingMm,
+        pixelsPerMm,
+        paperRandom,
+        settings.penPaper,
+      )
+    } else if (settings.paper === 'grid') {
+      drawGridLines(
+        context,
+        STENCIL_LAYOUT.page,
+        settings.marginsMm,
+        settings.gridSizeMm,
         pixelsPerMm,
         paperRandom,
         settings.penPaper,

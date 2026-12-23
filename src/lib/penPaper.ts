@@ -622,3 +622,61 @@ export function drawRuledLines(
     context.restore()
   }
 }
+
+export function drawGridLines(
+  context: CanvasRenderingContext2D,
+  page: { widthMm: number; heightMm: number },
+  margins: { left: number; right: number; top: number; bottom: number },
+  gridSizeMm: number,
+  pixelsPerMm: number,
+  random: () => number,
+  settings: PenPaperSettings,
+) {
+  const varied =
+    settings.enabled && settings.printedLines.enabled
+      ? settings.printedLines.strength
+      : 0
+  const safeGridSizeMm = Math.max(2, gridSizeMm)
+  const xStart = margins.left * pixelsPerMm
+  const xEnd = (page.widthMm - margins.right) * pixelsPerMm
+  const yStart = margins.top * pixelsPerMm
+  const yEnd = (page.heightMm - margins.bottom) * pixelsPerMm
+
+  for (
+    let lineY = margins.top;
+    lineY <= page.heightMm - margins.bottom + 0.01;
+    lineY += safeGridSizeMm
+  ) {
+    const pixelY = lineY * pixelsPerMm
+    const opacity = 0.72 + random() * 0.14 * varied
+    const lineWidth = pixelsPerMm * (0.09 + random() * 0.02 * varied)
+    context.save()
+    context.globalAlpha = varied > 0 ? opacity : 0.85
+    context.strokeStyle = '#d5dae3'
+    context.lineWidth = varied > 0 ? lineWidth : Math.max(0.75, pixelsPerMm * 0.1)
+    context.beginPath()
+    context.moveTo(xStart, pixelY)
+    context.lineTo(xEnd, pixelY)
+    context.stroke()
+    context.restore()
+  }
+
+  for (
+    let lineX = margins.left;
+    lineX <= page.widthMm - margins.right + 0.01;
+    lineX += safeGridSizeMm
+  ) {
+    const pixelX = lineX * pixelsPerMm
+    const opacity = 0.72 + random() * 0.14 * varied
+    const lineWidth = pixelsPerMm * (0.09 + random() * 0.02 * varied)
+    context.save()
+    context.globalAlpha = varied > 0 ? opacity : 0.85
+    context.strokeStyle = '#d5dae3'
+    context.lineWidth = varied > 0 ? lineWidth : Math.max(0.75, pixelsPerMm * 0.1)
+    context.beginPath()
+    context.moveTo(pixelX, yStart)
+    context.lineTo(pixelX, yEnd)
+    context.stroke()
+    context.restore()
+  }
+}

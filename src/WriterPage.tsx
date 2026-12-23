@@ -11,6 +11,7 @@ import {
 } from './lib/glyphDatabase'
 import {
   renderPage,
+  type GlyphSourceMix,
   type HandwritingSettings,
   type HandwritingContentBlock,
   type RealismEffect,
@@ -40,6 +41,8 @@ const DEFAULT_TEXT =
 
 const DEFAULT_SETTINGS: HandwritingSettings = {
   paper: 'ruled',
+  gridSizeMm: 6.73,
+  sourceMix: 'blended',
   lineSpacingMm: 8,
   marginsMm: { left: 20, right: 10, top: 20, bottom: 15 },
   wordGapXHeight: 3,
@@ -64,6 +67,7 @@ const DEFAULT_SETTINGS: HandwritingSettings = {
     variantChoice: { enabled: true, strength: 1 },
     ink: { enabled: true, strength: 1 },
     fatigue: { enabled: false, strength: 1 },
+    correlation: { enabled: true, strength: 1 },
     scanFilter: { enabled: true, strength: 1, varyInkColor: true },
   },
 }
@@ -77,6 +81,7 @@ type PenPaperEffectKey = Exclude<
 const realismPresets: Record<
   RealismPreset,
   {
+    paper?: HandwritingSettings['paper']
     baselineWobbleXHeight: number
     rotationDeg: number
     sizeJitterPct: number
@@ -84,6 +89,7 @@ const realismPresets: Record<
   }
 > = {
   Neat: {
+    paper: 'grid',
     baselineWobbleXHeight: 0.06,
     rotationDeg: 0.7,
     sizeJitterPct: 0,
@@ -94,9 +100,11 @@ const realismPresets: Record<
       layoutIrregularity: { enabled: true, strength: 0.5 },
       variantChoice: { enabled: true, strength: 1 },
       ink: { enabled: true, strength: 0.65 },
+      correlation: { enabled: true, strength: 0.6 },
     },
   },
   Normal: {
+    paper: 'grid',
     baselineWobbleXHeight: 0.12,
     rotationDeg: 1.5,
     sizeJitterPct: 0,
@@ -107,6 +115,7 @@ const realismPresets: Record<
       layoutIrregularity: { enabled: true, strength: 1 },
       variantChoice: { enabled: true, strength: 1 },
       ink: { enabled: true, strength: 1 },
+      correlation: { enabled: true, strength: 1 },
     },
   },
   Rushed: {
@@ -120,6 +129,7 @@ const realismPresets: Record<
       layoutIrregularity: { enabled: true, strength: 1.6 },
       variantChoice: { enabled: true, strength: 1 },
       ink: { enabled: true, strength: 1.35 },
+      correlation: { enabled: true, strength: 1.5 },
     },
   },
 }
@@ -399,14 +409,11 @@ function WriterPage() {
       void loadAllStoredGlyphs()
         .then((storedGlyphs) => {
           if (!active) return
-          const renderGlyphs = storedGlyphs.filter(
-            (glyph) => (glyph.source ?? 'stencil') === 'stencil',
-          )
-          if (renderGlyphs.length === 0) {
+          if (storedGlyphs.length === 0) {
             setGlyphMetrics(null)
             setGlyphMetricsError('')
           }
-          setGlyphs(renderGlyphs)
+          setGlyphs(storedGlyphs)
           setGlyphLoadError('')
           setGlyphsLoaded(true)
         })
@@ -891,18 +898,24 @@ function WriterPage() {
   function applyPreset(preset: RealismPreset) {
     const config = realismPresets[preset]
     setActivePreset(preset)
-    setSettings((current) => ({
-      ...current,
-      baselineWobbleXHeight: config.baselineWobbleXHeight,
-      rotationDeg: config.rotationDeg,
-      sizeJitterPct: config.sizeJitterPct,
-      realism: {
-        ...current.realism,
-        ...config.strengths,
-        fatigue: { enabled: false, strength: 1 },
-        scanFilter: { enabled: true, strength: 1, varyInkColor: true },
-      },
-    }))
+    setSettings((current) => {
+      const nextPaper = config.paper ?? current.paper
+      return {
+        ...current,
+        paper: nextPaper,
+        lineSpacingMm:
+          nextPaper === 'grid' ? current.gridSizeMm : current.lineSpacingMm,
+        baselineWobbleXHeight: config.baselineWobbleXHeight,
+        rotationDeg: config.rotationDeg,
+        sizeJitterPct: config.sizeJitterPct,
+        realism: {
+          ...current.realism,
+          ...config.strengths,
+          fatigue: { enabled: false, strength: 1 },
+          scanFilter: { enabled: true, strength: 1, varyInkColor: true },
+        },
+      }
+    })
   }
 
   function reseed() {
@@ -1282,14 +1295,24 @@ function WriterPage() {
               <span className="writer-control-label">Paper</span>
               <select
                 value={settings.paper}
-                onChange={(event) =>
-                  updateSetting(
-                    'paper',
-                    event.currentTarget.value === 'plain' ? 'plain' : 'ruled',
-                  )
-                }
+                onChange={(event) => {
+                  const value = event.currentTarget.value
+                  const nextPaper: HandwritingSettings['paper'] =
+                    value === 'plain' || value === 'grid' ? value : 'ruled'
+                  setSettings((current) => ({
+                    ...current,
+                    paper: nextPaper,
+                    lineSpacingMm:
+                      nextPaper === 'grid'
+                        ? current.gridSizeMm
+                        : current.paper === 'grid'
+                          ? 8
+                          : current.lineSpacingMm,
+                  }))
+                }}
               >
                 <option value="ruled">Ruled</option>
+                <option value="grid">Grid ({settings.gridSizeMm} mm)</option>
                 <option value="plain">Plain white</option>
               </select>
             </label>
@@ -1302,6 +1325,40 @@ function WriterPage() {
               suffix=" mm"
               onChange={(value) => updateSetting('lineSpacingMm', value)}
             />
+            {settings.paper === 'grid' && (
+              <RangeControl
+                label="Grid square size"
+                value={settings.gridSizeMm}
+                displayValue={settings.gridSizeMm.toFixed(2)}
+                min={3}
+                max={12}
+                step={0.01}
+                suffix=" mm"
+                onChange={(value) =>
+                  setSettings((current) => ({
+                    ...current,
+                    gridSizeMm: value,
+                    lineSpacingMm: value,
+                  }))
+                }
+              />
+            )}
+            <label className="writer-select-control">
+              <span className="writer-control-label">Source mix</span>
+              <select
+                value={settings.sourceMix}
+                onChange={(event) =>
+                  updateSetting(
+                    'sourceMix',
+                    event.currentTarget.value as GlyphSourceMix,
+                  )
+                }
+              >
+                <option value="blended">Blended (stencil + notes)</option>
+                <option value="stencil">Stencil only</option>
+                <option value="notes">Notes only (stencil fallback)</option>
+              </select>
+            </label>
           </div>
 
           <fieldset className="writer-fieldset physical-calibration-fieldset">
@@ -1565,6 +1622,16 @@ function WriterPage() {
                 }
                 onStrengthChange={(strength) =>
                   updateRealism('fatigue', { strength })
+                }
+              />
+              <RealismControl
+                label="Correlated drift"
+                effect={settings.realism.correlation}
+                onEnabledChange={(enabled) =>
+                  updateRealism('correlation', { enabled })
+                }
+                onStrengthChange={(strength) =>
+                  updateRealism('correlation', { strength })
                 }
               />
               <RealismControl
