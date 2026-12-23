@@ -43,9 +43,12 @@ alignment. Scanned pages and glyph PNGs are kept in the browser's IndexedDB.
 Open **04 · Library** to review saved variants grouped by character and delete
 individual glyphs.
 
-To use **Load sample photos**, add two JPG, PNG, or WebP images to the root
-`fixtures/` directory and restart the Vite server. The first two files in
-alphabetical order are loaded as Sheet 1 and Sheet 2.
+For local scanner testing, add JPG, JPEG, PNG, or WebP images to the ignored
+root `samples/Stencils/` and `samples/Variant_Sheets/` folders. In `npm run
+dev`, use **Load from samples folder** to load the first two naturally sorted
+files from each folder into the two stencil and two variant sheet slots.
+The loader is development-only; it is unavailable in production builds, and
+sample images are not bundled with the app.
 
 ## Text to handwriting
 

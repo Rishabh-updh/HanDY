@@ -25,10 +25,10 @@ import {
 } from './stencilLayout'
 import './ScannerPage.css'
 
-const sampleImageUrls = import.meta.glob<string>(
-  '/fixtures/*.{jpg,jpeg,png,webp}',
-  { eager: true, query: '?url', import: 'default' },
-)
+type SampleList = {
+  stencils: string[]
+  variants: string[]
+}
 
 type SheetStatus = 'empty' | 'processing' | 'extracting' | 'ready' | 'error'
 
@@ -418,9 +418,6 @@ function ScannerPage() {
     [activeSheet.glyphs],
   )
   const currentZones = getScanWritingZones(activePage)
-  const sampleEntries = Object.entries(sampleImageUrls).sort(([a], [b]) =>
-    a.localeCompare(b),
-  )
 
   async function processFile(pageIndex: PageIndex, file: File) {
     setSampleError('')
@@ -457,33 +454,62 @@ function ScannerPage() {
     }
   }
 
-  async function loadSamplePhotos() {
+  async function loadSamplesFromFolder() {
     setSampleError('')
-    if (sampleEntries.length < 2) {
-      setSampleError(
-        'Add two JPG, PNG, or WebP sample photos to /fixtures, then restart the app.',
-      )
-      return
-    }
-
     setIsLoadingSamples(true)
     try {
-      const files = await Promise.all(
-        sampleEntries.slice(0, 2).map(async ([path, url]) => {
-          const response = await fetch(url)
-          if (!response.ok) throw new Error(`Could not load sample photo ${path}.`)
-          const blob = await response.blob()
-          return new File([blob], path.split('/').pop() ?? 'sample-photo', {
-            type: blob.type,
-          })
-        }),
-      )
-      const firstFile = files[0]
-      const secondFile = files[1]
-      if (!firstFile || !secondFile) {
-        throw new Error('Both sample photo files must be available.')
+      const listResponse = await fetch('/__samples/list')
+      if (!listResponse.ok) {
+        throw new Error(
+          'The local samples loader is available only while running npm run dev.',
+        )
       }
-      await Promise.all([processFile(0, firstFile), processFile(1, secondFile)])
+      const sampleList = (await listResponse.json()) as SampleList
+      const groups = [
+        { folder: 'Stencils', files: sampleList.stencils, firstPage: 0 },
+        {
+          folder: 'Variant_Sheets',
+          files: sampleList.variants,
+          firstPage: 2,
+        },
+      ] as const
+      const loadedFiles: { pageIndex: PageIndex; file: File }[] = []
+      const folderMessages: string[] = []
+
+      for (const group of groups) {
+        const foundNames = group.files
+        if (foundNames.length !== 2) {
+          folderMessages.push(
+            `${group.folder} found ${foundNames.length} image${foundNames.length === 1 ? '' : 's'}: ${
+              foundNames.length > 0 ? foundNames.join(', ') : '(none)'
+            }. Using the first two available.`,
+          )
+        }
+
+        for (const [index, name] of foundNames.slice(0, 2).entries()) {
+          const response = await fetch(
+            `/__samples/file/${encodeURIComponent(group.folder)}/${encodeURIComponent(name)}`,
+          )
+          if (!response.ok) {
+            throw new Error(`Could not load ${group.folder}/${name}.`)
+          }
+          const blob = await response.blob()
+          loadedFiles.push({
+            pageIndex: (group.firstPage + index) as PageIndex,
+            file: new File([blob], name, {
+              type: blob.type || `image/${name.split('.').pop()?.toLowerCase()}`,
+            }),
+          })
+        }
+      }
+      await Promise.all(
+        loadedFiles.map(({ pageIndex, file }) => processFile(pageIndex, file)),
+      )
+      setSampleError(
+        folderMessages.length > 0
+          ? folderMessages.join(' ')
+          : `Loaded ${loadedFiles.map(({ file }) => file.name).join(', ')}.`,
+      )
     } catch (error) {
       setSampleError(errorMessage(error))
     } finally {
@@ -501,14 +527,18 @@ function ScannerPage() {
             Photograph each printed sheet, then review the handwriting extracted from every cell.
           </p>
         </div>
-        <button
-          className="sample-button"
-          type="button"
-          onClick={() => void loadSamplePhotos()}
-          disabled={isLoadingSamples}
-        >
-          {isLoadingSamples ? 'Loading samples…' : 'Load sample photos'}
-        </button>
+        {import.meta.env.DEV && (
+          <button
+            className="sample-button"
+            type="button"
+            onClick={() => void loadSamplesFromFolder()}
+            disabled={isLoadingSamples}
+          >
+            {isLoadingSamples
+              ? 'Loading samples…'
+              : 'Load from samples folder'}
+          </button>
+        )}
       </div>
 
       <div className="scanner-controls">
